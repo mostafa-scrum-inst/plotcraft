@@ -134,3 +134,36 @@ Effects-off step is the safety valve.
   does not trip it.
 
 VERDICT: CHANGES REQUESTED
+
+## Round 2 (2026-11-28, TL): re-review of f9a64e2..023ea4f
+
+Runs here on 023ea4f:
+- `node build.mjs` rebuilds the committed dist pages byte for byte.
+- `node tests/run-all.mjs --unit --three` is green, 31.3 s.
+- `QA_GPU=1 node tests/run-all.mjs --gpu` is green, 219 checks, 167.9 s: effects 37/37, flows 67/67, parity 47/47,
+  ultra 68/68.
+- I did not repeat the full default run (FS: 357.9 s green). The standard-page change is a comment move, a constant
+  and one extra field in the `materials` options, and r128 ignores that field.
+
+**Required change 1: done.**
+- `fxSamples(maxDpr)` computes screen × min(dpr, tier cap)² against `fx.msaaMaxPx` (2 100 000). The choice is made
+  in `fxMake` and stored on `FX.samples`.
+- `fxMake` also rebuilds the set if the choice changes, which is harmless.
+- The tier cap now reaches `fxMake` from scene.js through `opt.maxDpr`.
+- effects.mjs (m) covers both sides:
+  - the default 1280×800 at dpr 1 keeps 4x;
+  - a 1440×900 screen at dpr 2 (5.2 Mpx) gets `samples: 0` with Effects on, and still draws a real view (lit share
+    and contrast checked) with no errors.
+- The outcome.md memory table now has both cases.
+
+The other changes:
+- Bloom strength is 0.6 (the orchestrator's call, my recommendation). The ring measures 9.7, still above BLOOM_MIN
+  6.
+- The N4 comment is fixed.
+
+N1 (the leftover frame buffer after a toggle, and the canvas pass MSAA), N2 (FXAA if needed) and N5 stand as
+non-blocking notes, to be decided after the real-device check (docs/04-feature-reviews/G.md, TL section).
+
+No new required changes.
+
+VERDICT: APPROVED
