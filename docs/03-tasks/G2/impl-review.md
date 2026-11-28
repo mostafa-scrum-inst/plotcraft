@@ -149,3 +149,37 @@ The capture now uses the renderer's own buffer type. OK.
   `GPU_CBUF`, `GPU_ACNE`) out of the default QA_GPU gate, as they are now.
 
 VERDICT: CHANGES REQUESTED
+
+## Round 2 (2026-11-28, TL): re-review of 6da4992..98ef7c4
+
+Runs here on 98ef7c4:
+- `node build.mjs` rebuilds the committed dist pages byte for byte.
+- `node tests/run-all.mjs --unit --three` is green, 29.0 s.
+- `QA_GPU=1 node tests/run-all.mjs --gpu` is green: flows 67/67, parity 47/47, ultra 68/68, 112.0 s.
+- I did not repeat the full default run. The FS reports it green at 356.6 s, under the 420 s gate. The one
+  standard-page line that changed is inert there; see 2 below.
+- I re-ran my round-1 probe-gap reproduction: 40 unchained frames at 33-120 ms gaps now time nothing, arm no rest
+  timer and log nothing.
+
+1. **Required change 1: done.**
+   - `probe()` treats a frame as moving only when `f.chained` is set, so only flights, the tour and its lead-in are
+     timed. `gapMs` is removed from the record and from the test fixture.
+   - The header and the const.js comment say that orbiting by hand never lowers the pixel ratio or downgrades. That is
+     the accepted change to G-plan 6's "while orbiting". It should go to the CTO/PM in the G feature review.
+   - The new unit case (33-120 ms unchained gaps: no pixel-ratio drop, no downgrade, nothing timed, no rest timer)
+     closes the test gap.
+   - The existing slow-chained cases and ultra (d) are unchanged and green.
+2. **Required change 2: done.**
+   - `frame()` now returns early on `S.pending` and keeps `S.dirty`, so the precompile's reapply `invalidate()` draws
+     afterwards.
+   - The new mock test is the right one. It makes the precompile asynchronous, requests a frame, then starts a rebuild
+     through the restore path, which does not call `cancelFrame`. It asserts no render while compiling, then exactly
+     one render after.
+   - On r128 `S.pending` is always 0 when a frame runs, so the standard page is unchanged.
+
+Non-blocking notes N1-N4 from round 1 stand. N3, the real-device frame-time check, is now about flights and tours
+only.
+
+No new required changes.
+
+VERDICT: APPROVED
