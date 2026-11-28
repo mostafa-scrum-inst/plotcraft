@@ -76,6 +76,8 @@
     { "file": "js/main.js", "layer": "ui" }
   ],
   "targetFiles": [
-    { "file": "gpu/three/gfx-webgpu.js", "layer": "three", "targets": ["gpu"], "after": "js/three/gfx-r128.js" }
+    { "file": "gpu/three/gfx-webgpu.js", "layer": "three", "targets": ["gpu"], "after": "js/three/gfx-r128.js" },
+    { "file": "gpu/three/addon-gtao.js", "layer": "three", "targets": ["gpu"], "after": "js/three/gfx-r128.js" },
+    { "file": "gpu/three/addon-bloom.js", "layer": "three", "targets": ["gpu"], "after": "js/three/gfx-r128.js" }
   ]
 }

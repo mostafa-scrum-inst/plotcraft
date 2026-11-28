@@ -39,7 +39,7 @@
     active: false, lost: false, dirty: false, frame: 0, building: 0, token: 0, onState: null,
     meshes: [], level: 'all', roof: !!(PC.C && PC.C.VIEW3D && PC.C.VIEW3D.roofOnOpen), renders: 0, builds: 0, restores: 0, looks: 0,
     tier: null, textures: [], shadowUpdates: 0, seq: 0, pending: 0, pendingDone: null, making: false, want: null,
-    chain: false, prCap: null, retiers: 0,
+    chain: false, prCap: null, retiers: 0, effects: null, onEffects: null, fxBuilds: 0,
     look: { hour: 12, season: 'summer' },
     anim: null, animT: null, highlight: null, selected: null, onSelect: null, hlMade: 0
   };
@@ -59,7 +59,7 @@
       shadowMap: fine ? t.shadowMap : Math.min(t.shadowMap, v.shadowMap), aniso: t.aniso,
       shadowBias: t.shadowBias !== undefined ? t.shadowBias : v.shadowBias,
       shadowNormalBias: t.shadowNormalBias !== undefined ? t.shadowNormalBias : v.shadowNormalBias,
-      probe: t.probe || null, moving: t.moving || null, colorBuffer: t.colorBuffer || null,
+      probe: t.probe || null, moving: t.moving || null, colorBuffer: t.colorBuffer || null, effects: !!t.effects,
       maxDpr: Math.min(v.maxDpr, t.maxDpr, env.coarse ? v.maxDprCoarse : Infinity) };
   };
   function visible() { return typeof document === 'undefined' || document.visibilityState !== 'hidden'; }
@@ -147,7 +147,7 @@
   function render(f) {
     place();
     PC.gfx.frame(S.renderer, f || null);   // /gpu: the node frame per app render (three's own loop is stopped), the G2 probe; r128: nothing
-    S.renderer.render(S.scene, S.camera);
+    PC.gfx.render(S.renderer, S.scene, S.camera);   // G3: /gpu draws the Effects chain when on; r128: renderer.render
     S.renders++;
   }
   // The radius fits use the aspect of the canvas part the panel leaves uncovered (F5-T3a, TL ruling 2).
@@ -221,6 +221,9 @@
       if (draw) invalidate();
     },
     busy: function () { return !S.active || !!S.anim || !!S.building || !!S.pending || S.lost || !S.renderer; },
+    fx: function () { return fx(); },
+    // G3: the probe's first step on a slow device with Effects on: Effects off (quietly; the ui switch follows)
+    effects: function (on) { setEffects(on, true); },
     retier: function (name) {
       if (!S.renderer || !S.tier || S.tier.name === name) return false;
       S.tier = three.pickTier({ coarse: coarse(), maxTex: PC.gfx.maxTex(S.renderer), force: name });
@@ -228,18 +231,35 @@
       S.sun.shadow.mapSize.set(S.tier.shadowMap, S.tier.shadowMap);
       S.sun.shadow.bias = S.tier.shadowBias; S.sun.shadow.normalBias = S.tier.shadowNormalBias;
       S.prCap = null; S.pr = 0;                                   // the next frame sets the tier's pixel ratio
-      cancelFrame();                                              // no frame of the old build while the new one compiles
-      if (S.house) {
-        var sel = S.selected, cb = S.onSelect;
-        S.onSelect = null;                                          // the selection comes back below: no null to the ui
-        S.builtKey = null; build(S.house, null);
-        S.onSelect = cb;
-        if (sel !== null) select(sel);
-      }
-      invalidate();
+      quietRebuild();
       return true;
     }
   };
+  // The quiet rebuild of the same house (G2 retier, G3 Effects switch): pose, level, Roof, look and selection kept,
+  // no Building card; no frame of the old build while the new one compiles (the requested one is cancelled, and
+  // frame() returns while S.pending).
+  function quietRebuild() {
+    cancelFrame();
+    if (S.house) {
+      var sel = S.selected, cb = S.onSelect;
+      S.onSelect = null;                                          // the selection comes back below: no null to the ui
+      S.builtKey = null; build(S.house, null);
+      S.onSelect = cb;
+      if (sel !== null) select(sel);
+    }
+    invalidate();
+  }
+  // G3 Effects (/gpu only: PC.gfx.effects): S.effects is the session's choice (null: the tier's default, ultra on,
+  // full off); like the Roof it is page-session state, never in the draft.
+  function fx() { return !!(PC.gfx.effects && S.tier && (S.effects !== null ? S.effects : S.tier.effects)); }
+  function setEffects(on, quiet) {
+    var was = fx();
+    S.effects = !!on;
+    if (fx() === was) return;
+    // a build that is about to run (go(): Building...) reads S.effects itself; otherwise the same house is rebuilt
+    if (S.renderer && S.house && S.mats && !S.building) { S.fxBuilds++; quietRebuild(); }
+    if (quiet && S.onEffects) S.onEffects(fx());
+  }
   // Once per canvas (G-plan 3.3): scene, camera, lights, the loss watch, resize / visibility listeners, controls.
   // Swapping the renderer after a device loss (LOSS.restored) attaches nothing again.
   function setup(canvas) {
@@ -337,7 +357,8 @@
     S.mats.glazing = glow({ vertexColors: true }, IN.glazing.hex);
     // N4 glow pools (full tier only; CTO 1.2d, 1.6): additive, no depth write, the blob map (RGB white, alpha falloff)
     if (!lite) S.mats.glow = new THREE.MeshBasicMaterial({ color: three.col('#000000'), map: S.mats.blob.map, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
-    PC.gfx.materials(S.mats, S.scene);   // G1: /gpu output nodes (tone mapping + fog as r128 does them); r128: nothing
+    // G1: /gpu output nodes (tone mapping + fog as r128 does them); G3: the Effects nodes when on; r128: nothing
+    PC.gfx.materials(S.mats, S.scene, { fx: fx(), renderer: S.renderer, camera: S.camera });
     S.meshes = three.buildShell(house, S.world, S.mats, { tier: S.tier }).concat(three.buildInterior(house, S.world, S.mats, { cells: three.atlasCells(S.tier.tex) }),
       three.buildRoof(house, S.world, S.mats), three.buildSite(house, S.world, S.mats, { tier: S.tier }));
     S.meshes = S.meshes.concat(three.buildGlow(house, S.world, S.mats, { tier: S.tier }));
@@ -454,6 +475,10 @@
     invalidate: invalidate,
     setLevel: function (sel) { S.level = sel; applyVisibility(); invalidate(); },
     setRoof: function (on) { S.roof = !!on; applyVisibility(); invalidate(); },
+    // G3 Effects (/gpu): on / off for the page session (a quiet rebuild); onEffects(on) when the frame probe turns them off
+    setEffects: function (on) { setEffects(on, false); },
+    setOnEffects: function (fn) { S.onEffects = fn; },
+    effects: function () { return fx(); },
     // Session look (A-13, TL F4-T3 Q5): kept across stages, rebuilds and context restores; no rebuild, camera untouched.
     setLook: function (l) {
       if (l && typeof l.hour === 'number' && isFinite(l.hour)) S.look.hour = Math.min(24, Math.max(0, l.hour));
@@ -498,7 +523,7 @@
         building: !!S.building, frame: !!S.frame, dirty: S.dirty, renders: S.renders, builds: S.builds, restores: S.restores,
         meshCount: S.meshes.length + (S.highlight ? 1 : 0), meshes: S.meshes.concat(S.highlight ? [S.highlight] : []),
         flight: S.anim && S.anim.kind === 'flight' ? { from: PC.cam.copy(S.anim.from), to: PC.cam.copy(S.anim.to), t: S.anim.t, ms: S.anim.ms } : null,
-        tier: S.tier ? Object.assign({}, S.tier) : null, textures: S.textures.slice(), shadowUpdates: S.shadowUpdates, retiers: S.retiers, prCap: S.prCap,
+        tier: S.tier ? Object.assign({}, S.tier) : null, textures: S.textures.slice(), shadowUpdates: S.shadowUpdates, retiers: S.retiers, prCap: S.prCap, effects: fx(), fxBuilds: S.fxBuilds,
         compiling: !!S.pending, gfx: PC.gfx.name,
         animating: !!S.anim, selected: S.selected, highlight: S.highlight, highlightsMade: S.hlMade, level: S.level, roof: S.roof, look: { hour: S.look.hour, season: S.look.season }, looks: S.looks, size: S.size.slice(), occl: { right: S.occl.right, bottom: S.occl.bottom }, viewOffset: S.view ? S.view.slice() : null, aspect: aspect(), renderNow: function () { if (S.house && !S.lost) render(); } };
     }

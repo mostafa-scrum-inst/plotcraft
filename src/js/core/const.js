@@ -109,9 +109,12 @@
         full: { tex: 512, fog: true, shadowMap: 2048, aniso: 4, maxDpr: 2, treeDetail: 1 },
         lite: { tex: 256, fog: false, shadowMap: 1024, aniso: 4, maxDpr: 1.5, treeDetail: 0 },
         ultra: { tex: 1024, fog: true, shadowMap: 4096, aniso: 16, maxDpr: 2, treeDetail: 2, shadowBias: -0.0005, shadowNormalBias: 0.01,
-          colorBuffer: 'half', probe: { frames: 30, slowMs: 24, down: 'full' }, moving: { frames: 10, slowMs: 20, dpr: 1.5, restMs: 300 } }
+          effects: true, colorBuffer: 'half', probe: { frames: 30, slowMs: 24, down: 'full' }, moving: { frames: 10, slowMs: 20, dpr: 1.5, restMs: 300 } }
       },
-      fogSpanK: 8, skyK: 0.9, blobY: 0.02 },
+      fogSpanK: 8, skyK: 0.9, blobY: 0.02,
+      // G3 Effects (/gpu, CD-13; on by default where the tier says effects: true): GTAO at aoScale of the drawing
+      // buffer, radius / thickness in metres; bloom on the emissive of lamp shades, glazing and glow pools
+      fx: { aoScale: 0.5, aoRadius: 0.6, aoThickness: 1, aoSamples: 16, bloomStrength: 0.8, bloomRadius: 0.4, bloomThreshold: 0.02 } },
     FOOTPRINT_ROUND: 0.5, FOOTPRINT_MAX_RATIO: 2, FOOTPRINT_STRETCH_RATIO: 3, FOOTPRINT_STRETCH_EXTRA: 0.5, BACK_ANGLE: 40
   };
 })(globalThis.PC = globalThis.PC || {});

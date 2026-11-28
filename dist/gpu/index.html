@@ -1655,6 +1655,9 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
                 <label class="pc-switch"><input type="checkbox" role="switch" data-pc="v3-roof"><span class="pc-switch__track"></span><span>Roof</span></label>
                 <button class="pc-btn pc-btn--sm pc-v3row__end" type="button" data-pc="v3-reset"><svg class="pc-i" aria-hidden="true"><use href="#i-frame"/></svg>Reset view</button>
               </div>
+              <div class="pc-v3row">
+                <label class="pc-switch"><input type="checkbox" role="switch" data-pc="v3-effects"><span class="pc-switch__track"></span><span>Effects</span></label>
+              </div>
             </div>
             <div class="pc-v3pane" id="pc-v3-light" data-pc="v3-pane-light">
               <h3>Light</h3>
@@ -1880,9 +1883,10 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
         full: { tex: 512, fog: true, shadowMap: 2048, aniso: 4, maxDpr: 2, treeDetail: 1 },
         lite: { tex: 256, fog: false, shadowMap: 1024, aniso: 4, maxDpr: 1.5, treeDetail: 0 },
         ultra: { tex: 1024, fog: true, shadowMap: 4096, aniso: 16, maxDpr: 2, treeDetail: 2, shadowBias: -0.0005, shadowNormalBias: 0.01,
-          colorBuffer: 'half', probe: { frames: 30, slowMs: 24, down: 'full' }, moving: { frames: 10, slowMs: 20, dpr: 1.5, restMs: 300 } }
+          effects: true, colorBuffer: 'half', probe: { frames: 30, slowMs: 24, down: 'full' }, moving: { frames: 10, slowMs: 20, dpr: 1.5, restMs: 300 } }
       },
-      fogSpanK: 8, skyK: 0.9, blobY: 0.02 },
+      fogSpanK: 8, skyK: 0.9, blobY: 0.02,
+      fx: { aoScale: 0.5, aoRadius: 0.6, aoThickness: 1, aoSamples: 16, bloomStrength: 0.8, bloomRadius: 0.4, bloomThreshold: 0.02 } },
     FOOTPRINT_ROUND: 0.5, FOOTPRINT_MAX_RATIO: 2, FOOTPRINT_STRETCH_RATIO: 3, FOOTPRINT_STRETCH_EXTRA: 0.5, BACK_ANGLE: 40
   };
 })(globalThis.PC = globalThis.PC || {});
@@ -4734,7 +4738,8 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
   'use strict';
   var PRE = /^(glow-|textured-|furniture$)/, MAX_LOSSES = 3;
   var U = null, losses = 0, watched = null, picked = false;
-  var P = { last: null, recent: [], samples: [], done: false, low: false, down: null, rest: 0 };
+  var P = { last: null, recent: [], samples: [], done: false, low: false, down: null, rest: 0, fxTried: false };
+  var FX = null, _v2 = null;
 
   function median(a) { var b = a.slice().sort(function (x, y) { return x - y; }); return b.length ? (b[(b.length - 1) >> 1] + b[b.length >> 1]) / 2 : 0; }
   function pick(ad) {
@@ -4745,7 +4750,12 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
   }
   function rest(view) {
     P.rest = 0; P.recent = [];
-    if (P.down && !view.busy()) {
+    if (P.down === 'fx' && !view.busy()) {
+      P.down = null; P.low = false; P.fxTried = true; P.done = false; P.samples = []; gfx.stats.fxOff++;
+      view.effects(false);
+      return;
+    }
+    if (P.down && P.down !== 'fx' && !view.busy()) {
       var d = P.down;
       P.down = null; P.low = false; gfx.tier = d; gfx.stats.downgrades++;
       view.retier(d);
@@ -4766,7 +4776,7 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
         P.samples.push(dt);
         if (P.samples.length >= pr.frames) {
           P.done = true; gfx.stats.probeMs = median(P.samples);
-          if (gfx.stats.probeMs > pr.slowMs) P.down = pr.down;
+          if (gfx.stats.probeMs > pr.slowMs) P.down = f.view.fx() && !P.fxTried ? 'fx' : pr.down;
         }
       }
     }
@@ -4775,6 +4785,49 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
       var view = f.view;
       P.rest = setTimeout(function () { rest(view); }, m.restMs);
     }
+  }
+
+  function fxMake(r, scene, camera) {
+    if (FX && FX.r === r && FX.scene === scene && FX.camera === camera) return FX;
+    fxDispose();
+    var t = THREE.TSL, C = PC.C.VIEW3D.fx, A = PC.gfxAddons.gtao(), B = PC.gfxAddons.bloom();
+    var depthRT = new THREE.RenderTarget(1, 1);
+    depthRT.depthTexture = new THREE.DepthTexture(1, 1);
+    var aoNode = A.ao(t.texture(depthRT.depthTexture), null, camera);
+    aoNode.resolutionScale = C.aoScale;
+    aoNode.radius.value = C.aoRadius; aoNode.thickness.value = C.aoThickness; aoNode.samples.value = C.aoSamples;
+    var scenePass = t.pass(scene, camera, { samples: 4 });   // 4x MSAA like the canvas
+    scenePass.setMRT(t.mrt({ output: t.output, emissive: t.vec3(0) }));
+    scenePass.getTexture('emissive').type = THREE.UnsignedByteType;   // bloom input only: 8 bits are enough
+    var bl = B.bloom(scenePass.getTextureNode('emissive'), C.bloomStrength, C.bloomRadius, C.bloomThreshold);
+    var out = t.vec4(scenePass.getTextureNode('output').rgb.add(bl.rgb), 1);
+    var post = new THREE.PostProcessing(r, out), linear = new THREE.PostProcessing(r, out);
+    linear.outputColorTransform = false;
+    var aoPost = new THREE.PostProcessing(r, aoNode.getTextureNode());
+    aoPost.outputColorTransform = false;
+    FX = { r: r, scene: scene, camera: camera, depthRT: depthRT, aoNode: aoNode, scenePass: scenePass, bloom: bl, post: post, linear: linear,
+      aoPost: aoPost, aoRT: new THREE.RenderTarget(1, 1, { depthBuffer: false }), preMat: new THREE.MeshBasicNodeMaterial(),
+      ao: t.texture(aoNode.getTextureNode().value).sample(t.screenUV).r,
+      none: t.mrt({ emissive: t.vec3(0) }), own: t.mrt({ emissive: t.materialEmissive }), out: t.mrt({ emissive: t.output.rgb }) };
+    return FX;
+  }
+  function fxDispose() {
+    if (!FX) return;
+    [FX.depthRT, FX.aoNode, FX.scenePass, FX.bloom, FX.post, FX.linear, FX.aoPost, FX.aoRT, FX.preMat].forEach(function (x) { try { x.dispose(); } catch (e) { /* already gone */ } });
+    FX = null;
+  }
+  function fxDraw(r, scene, camera, linear) {
+    var size = r.getDrawingBufferSize(_v2 || (_v2 = new THREE.Vector2()));
+    FX.depthRT.setSize(size.x, size.y);
+    var rt = r.getRenderTarget(), om = scene.overrideMaterial, tr = r.transparent;
+    scene.overrideMaterial = FX.preMat; r.transparent = false;
+    r.setRenderTarget(FX.depthRT);
+    r.render(scene, camera);
+    scene.overrideMaterial = om; r.transparent = tr;
+    r.setRenderTarget(FX.aoRT);
+    FX.aoPost.render();
+    r.setRenderTarget(rt);
+    (linear ? FX.linear : FX.post).render();
   }
 
   function uniforms() {
@@ -4808,6 +4861,9 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
     name: 'webgpu',
     tier: 'full',                       // until the first make() picks it (G2: ultra or full; see the header)
     force: null,                        // tests: 'full' | 'ultra' set before stage 5 opens
+    effects: true,                      // G3: this adapter draws the Effects (r128's has no such member)
+    fxDebug: function () { return FX; },   // tests: the Effects objects (render targets, nodes) or null
+    fxOn: false,
     adapter: null,
     available: function () { return !!PC.boot3d && PC.boot3d.state !== 'failed' && PC.boot3d.state !== 'timeout'; },
     make: function (canvas, pr, done) {
@@ -4858,10 +4914,17 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
     exposure: function (r, k) { uniforms().exposure.value = k; },
     lightK: Math.PI,
     shadowsDirty: function (r, sun) { if (sun) { sun.shadow.autoUpdate = false; sun.shadow.needsUpdate = true; } },
-    materials: function (mats, scene) {
-      var t = THREE.TSL, u = uniforms(), fogged = !!(scene && scene.fog);
+    materials: function (mats, scene, opt) {
+      var t = THREE.TSL, u = uniforms(), fogged = !!(scene && scene.fog), fx = !!(opt && opt.fx);
+      var F = fx ? fxMake(opt.renderer, scene, opt.camera) : null;
+      if (!fx) fxDispose();
+      gfx.fxOn = fx;
       Object.keys(mats).forEach(function (k) {
         var m = mats[k], tone = m.toneMapped !== false, fog = fogged && m.fog !== false;
+        if (F) {
+          if (m.isMeshLambertMaterial) m.aoNode = F.ao;
+          m.mrtNode = k === 'lamp' || k === 'glazing' ? F.own : k === 'glow' ? F.out : F.none;
+        }
         if (!tone && !fog) return;
         var rgb = t.output.rgb;
         if (tone) rgb = t.toneMapping(THREE.ACESFilmicToneMapping, u.exposure, rgb);
@@ -4886,7 +4949,10 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
         if (at && at.position && !at.normal) g.setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(at.position.count * 3), 3));
       });
       ctx.place();
+      var fxc = gfx.fxOn && FX && FX.r === R, prt = R.getRenderTarget(), pmrt = R.getMRT();
+      if (fxc) { R.setRenderTarget(FX.scenePass.renderTarget); R.setMRT(FX.scenePass.getMRT()); }
       try { p = R.compileAsync(ctx.scene, ctx.camera); } catch (e) { p = Promise.reject(e); }
+      if (fxc) { R.setRenderTarget(prt); R.setMRT(pmrt); }
       gs.forEach(function (e) { e[0].visible = e[1]; });
       fc.forEach(function (o) { o.frustumCulled = true; });
       var t0 = typeof performance !== 'undefined' ? performance.now() : 0;
@@ -4899,12 +4965,12 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
           ctx.place();
           if (sun) sun.shadow.needsUpdate = true;
           gfx.frame(R);
-          R.render(ctx.scene, ctx.camera);
+          gfx.render(R, ctx.scene, ctx.camera);
           shown.forEach(function (o) { o.visible = false; });
           gfx.stats.pipelinesWarm = R._pipelines ? R._pipelines.caches.size : -1;
           if (sun) sun.shadow.needsUpdate = true;
           gfx.frame(R);
-          R.render(ctx.scene, ctx.camera);
+          gfx.render(R, ctx.scene, ctx.camera);
           gfx.stats.pipelinesWarm2 = R._pipelines ? R._pipelines.caches.size : -1;
           gfx.stats.warmMs = (typeof performance !== 'undefined' ? performance.now() : 0) - t1;
         }
@@ -4912,7 +4978,8 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
         setTimeout(function () { done(true); }, 0);
       });
     },
-    stats: { compileMs: 0, pipelinesCompiled: 0, pipelinesWarm: 0, pipelinesWarm2: 0, warmMs: 0, probeMs: 0, downgrades: 0, lowDpr: 0, rests: 0 },
+    stats: { compileMs: 0, pipelinesCompiled: 0, pipelinesWarm: 0, pipelinesWarm2: 0, warmMs: 0, probeMs: 0, downgrades: 0, lowDpr: 0, rests: 0, fxOff: 0 },
+    render: function (r, scene, camera) { if (gfx.fxOn && FX && FX.r === r) fxDraw(r, scene, camera, false); else r.render(scene, camera); },
     capture: function (r, scene, camera, size, done) {
       var w = Math.max(1, size[0] | 0), h = Math.max(1, size[1] | 0);
       var type = r.getColorBufferType ? r.getColorBufferType() : THREE.HalfFloatType;   // the canvas's own colour buffer type (G2)
@@ -4920,7 +4987,7 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
       if (sun) sun.shadow.needsUpdate = true;
       gfx.frame(r);
       r.setRenderTarget(rt);
-      r.render(scene, camera);
+      if (gfx.fxOn && FX && FX.r === r) fxDraw(r, scene, camera, true); else r.render(scene, camera);   // G3: with the Effects
       r.setRenderTarget(null);
       r.readRenderTargetPixelsAsync(rt, 0, 0, w, h).then(function (px) {
         var B = px.BYTES_PER_ELEMENT, stride = Math.ceil(w * 4 * B / 256) * 256 / B;
@@ -4935,6 +5002,653 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
         done({ w: w, h: h, data: out });
       }, function (e) { rt.dispose(); gfx.stats.captureError = String(e && e.message || e); done(null); });
     }
+  };
+})(globalThis.PC = globalThis.PC || {});
+
+</script>
+<script>/* gpu/three/addon-gtao.js */
+(function (PC) { /* three.js, MIT License, (c) 2010-2025 three.js authors: this file is a derivative of three.js r180 */
+  'use strict';
+  var A = PC.gfxAddons = PC.gfxAddons || {}, made = null;
+  A.gtao = function () {
+    if (made) return made;
+    const { DataTexture, RenderTarget, RepeatWrapping, Vector2, Vector3, TempNode, QuadMesh, NodeMaterial, RendererUtils } = THREE;
+    const { reference, logarithmicDepthToViewZ, viewZToPerspectiveDepth, getNormalFromDepth, getScreenPosition, getViewPosition, nodeObject, Fn, float, NodeUpdateType, uv, uniform, Loop, vec2, vec3, vec4, int, dot, max, pow, abs, If, textureSize, sin, cos, PI, texture, passTexture, mat3, add, normalize, mul, cross, div, mix, sqrt, sub, acos, clamp } = THREE.TSL;
+    const _quadMesh = /*@__PURE__*/ new QuadMesh();
+    const _size = /*@__PURE__*/ new Vector2();
+
+    let _rendererState;
+
+    class GTAONode extends TempNode {
+
+    	static get type() {
+
+    		return 'GTAONode';
+
+    	}
+
+    	constructor( depthNode, normalNode, camera ) {
+
+    		super( 'vec4' );
+
+    		this.depthNode = depthNode;
+
+    		this.normalNode = normalNode;
+
+    		this.resolutionScale = 1;
+
+    		this.updateBeforeType = NodeUpdateType.FRAME;
+
+    		this._aoRenderTarget = new RenderTarget( 1, 1, { depthBuffer: false } );
+    		this._aoRenderTarget.texture.name = 'GTAONode.AO';
+
+
+    		this.radius = uniform( 0.25 );
+
+    		this.resolution = uniform( new Vector2() );
+
+    		this.thickness = uniform( 1 );
+
+    		this.distanceExponent = uniform( 1 );
+
+    		this.distanceFallOff = uniform( 1 );
+
+    		this.scale = uniform( 1 );
+
+    		this.samples = uniform( 16 );
+
+    		this._noiseNode = texture( generateMagicSquareNoise() );
+
+    		this._cameraProjectionMatrix = uniform( camera.projectionMatrix );
+
+    		this._cameraProjectionMatrixInverse = uniform( camera.projectionMatrixInverse );
+
+    		this._cameraNear = reference( 'near', 'float', camera );
+
+    		this._cameraFar = reference( 'far', 'float', camera );
+
+    		this._material = new NodeMaterial();
+    		this._material.name = 'GTAO';
+
+    		this._textureNode = passTexture( this, this._aoRenderTarget.texture );
+
+    	}
+
+    	getTextureNode() {
+
+    		return this._textureNode;
+
+    	}
+
+    	setSize( width, height ) {
+
+    		width = Math.round( this.resolutionScale * width );
+    		height = Math.round( this.resolutionScale * height );
+
+    		this.resolution.value.set( width, height );
+    		this._aoRenderTarget.setSize( width, height );
+
+    	}
+
+    	updateBefore( frame ) {
+
+    		const { renderer } = frame;
+
+    		_rendererState = RendererUtils.resetRendererState( renderer, _rendererState );
+
+
+    		const size = renderer.getDrawingBufferSize( _size );
+    		this.setSize( size.width, size.height );
+
+    		_quadMesh.material = this._material;
+
+
+    		renderer.setClearColor( 0xffffff, 1 );
+
+
+    		renderer.setRenderTarget( this._aoRenderTarget );
+    		_quadMesh.render( renderer );
+
+
+    		RendererUtils.restoreRendererState( renderer, _rendererState );
+
+    	}
+
+    	setup( builder ) {
+
+    		const uvNode = uv();
+
+    		const sampleDepth = ( uv ) => {
+
+    			const depth = this.depthNode.sample( uv ).r;
+
+    			if ( builder.renderer.logarithmicDepthBuffer === true ) {
+
+    				const viewZ = logarithmicDepthToViewZ( depth, this._cameraNear, this._cameraFar );
+
+    				return viewZToPerspectiveDepth( viewZ, this._cameraNear, this._cameraFar );
+
+    			}
+
+    			return depth;
+
+    		};
+
+    		const sampleNoise = ( uv ) => this._noiseNode.sample( uv );
+    		const sampleNormal = ( uv ) => ( this.normalNode !== null ) ? this.normalNode.sample( uv ).rgb.normalize() : getNormalFromDepth( uv, this.depthNode.value, this._cameraProjectionMatrixInverse );
+
+    		const ao = Fn( () => {
+
+    			const depth = sampleDepth( uvNode ).toVar();
+
+    			depth.greaterThanEqual( 1.0 ).discard();
+
+    			const viewPosition = getViewPosition( uvNode, depth, this._cameraProjectionMatrixInverse ).toVar();
+    			const viewNormal = sampleNormal( uvNode ).toVar();
+
+    			const radiusToUse = this.radius;
+
+    			const noiseResolution = textureSize( this._noiseNode, 0 );
+    			let noiseUv = vec2( uvNode.x, uvNode.y.oneMinus() );
+    			noiseUv = noiseUv.mul( this.resolution.div( noiseResolution ) );
+    			const noiseTexel = sampleNoise( noiseUv );
+    			const randomVec = noiseTexel.xyz.mul( 2.0 ).sub( 1.0 );
+    			const tangent = vec3( randomVec.xy, 0.0 ).normalize();
+    			const bitangent = vec3( tangent.y.mul( - 1.0 ), tangent.x, 0.0 );
+    			const kernelMatrix = mat3( tangent, bitangent, vec3( 0.0, 0.0, 1.0 ) );
+
+    			const DIRECTIONS = this.samples.lessThan( 30 ).select( 3, 5 ).toVar();
+    			const STEPS = add( this.samples, DIRECTIONS.sub( 1 ) ).div( DIRECTIONS ).toVar();
+
+    			const ao = float( 0 ).toVar();
+
+
+    			Loop( { start: int( 0 ), end: DIRECTIONS, type: 'int', condition: '<' }, ( { i } ) => {
+
+    				const angle = float( i ).div( float( DIRECTIONS ) ).mul( PI ).toVar();
+    				const sampleDir = vec4( cos( angle ), sin( angle ), 0., add( 0.5, mul( 0.5, noiseTexel.w ) ) );
+    				sampleDir.xyz = normalize( kernelMatrix.mul( sampleDir.xyz ) );
+
+    				const viewDir = normalize( viewPosition.xyz.negate() ).toVar();
+    				const sliceBitangent = normalize( cross( sampleDir.xyz, viewDir ) ).toVar();
+    				const sliceTangent = cross( sliceBitangent, viewDir );
+    				const normalInSlice = normalize( viewNormal.sub( sliceBitangent.mul( dot( viewNormal, sliceBitangent ) ) ) );
+
+    				const tangentToNormalInSlice = cross( normalInSlice, sliceBitangent ).toVar();
+    				const cosHorizons = vec2( dot( viewDir, tangentToNormalInSlice ), dot( viewDir, tangentToNormalInSlice.negate() ) ).toVar();
+
+
+    				Loop( { end: STEPS, type: 'int', name: 'j', condition: '<' }, ( { j } ) => {
+
+    					const sampleViewOffset = sampleDir.xyz.mul( radiusToUse ).mul( sampleDir.w ).mul( pow( div( float( j ).add( 1.0 ), float( STEPS ) ), this.distanceExponent ) );
+
+
+
+    					const sampleScreenPositionX = getScreenPosition( viewPosition.add( sampleViewOffset ), this._cameraProjectionMatrix ).toVar();
+    					const sampleDepthX = sampleDepth( sampleScreenPositionX ).toVar();
+    					const sampleSceneViewPositionX = getViewPosition( sampleScreenPositionX, sampleDepthX, this._cameraProjectionMatrixInverse ).toVar();
+    					const viewDeltaX = sampleSceneViewPositionX.sub( viewPosition ).toVar();
+
+    					If( abs( viewDeltaX.z ).lessThan( this.thickness ), () => {
+
+    						const sampleCosHorizon = dot( viewDir, normalize( viewDeltaX ) );
+    						cosHorizons.x.addAssign( max( 0, mul( sampleCosHorizon.sub( cosHorizons.x ), mix( 1.0, float( 2.0 ).div( float( j ).add( 2 ) ), this.distanceFallOff ) ) ) );
+
+    					} );
+
+
+    					const sampleScreenPositionY = getScreenPosition( viewPosition.sub( sampleViewOffset ), this._cameraProjectionMatrix ).toVar();
+    					const sampleDepthY = sampleDepth( sampleScreenPositionY ).toVar();
+    					const sampleSceneViewPositionY = getViewPosition( sampleScreenPositionY, sampleDepthY, this._cameraProjectionMatrixInverse ).toVar();
+    					const viewDeltaY = sampleSceneViewPositionY.sub( viewPosition ).toVar();
+
+    					If( abs( viewDeltaY.z ).lessThan( this.thickness ), () => {
+
+    						const sampleCosHorizon = dot( viewDir, normalize( viewDeltaY ) );
+    						cosHorizons.y.addAssign( max( 0, mul( sampleCosHorizon.sub( cosHorizons.y ), mix( 1.0, float( 2.0 ).div( float( j ).add( 2 ) ), this.distanceFallOff ) ) ) );
+
+    					} );
+
+    				} );
+
+
+    				const sinHorizons = sqrt( sub( 1.0, cosHorizons.mul( cosHorizons ) ) ).toVar();
+    				const nx = dot( normalInSlice, sliceTangent );
+    				const ny = dot( normalInSlice, viewDir );
+    				const nxb = mul( 0.5, acos( cosHorizons.y ).sub( acos( cosHorizons.x ) ).add( sinHorizons.x.mul( cosHorizons.x ).sub( sinHorizons.y.mul( cosHorizons.y ) ) ) );
+    				const nyb = mul( 0.5, sub( 2.0, cosHorizons.x.mul( cosHorizons.x ) ).sub( cosHorizons.y.mul( cosHorizons.y ) ) );
+    				const occlusion = nx.mul( nxb ).add( ny.mul( nyb ) );
+    				ao.addAssign( occlusion );
+
+    			} );
+
+    			ao.assign( clamp( ao.div( DIRECTIONS ), 0, 1 ) );
+    			ao.assign( pow( ao, this.scale ) );
+
+    			return vec4( vec3( ao ), 1.0 );
+
+    		} );
+
+    		this._material.fragmentNode = ao().context( builder.getSharedContext() );
+    		this._material.needsUpdate = true;
+
+
+    		return this._textureNode;
+
+    	}
+
+    	dispose() {
+
+    		this._aoRenderTarget.dispose();
+
+    		this._material.dispose();
+
+    	}
+
+    }
+
+
+    function generateMagicSquareNoise( size = 5 ) {
+
+    	const noiseSize = Math.floor( size ) % 2 === 0 ? Math.floor( size ) + 1 : Math.floor( size );
+    	const magicSquare = generateMagicSquare( noiseSize );
+    	const noiseSquareSize = magicSquare.length;
+    	const data = new Uint8Array( noiseSquareSize * 4 );
+
+    	for ( let inx = 0; inx < noiseSquareSize; ++ inx ) {
+
+    		const iAng = magicSquare[ inx ];
+    		const angle = ( 2 * Math.PI * iAng ) / noiseSquareSize;
+    		const randomVec = new Vector3(
+    			Math.cos( angle ),
+    			Math.sin( angle ),
+    			0
+    		).normalize();
+    		data[ inx * 4 ] = ( randomVec.x * 0.5 + 0.5 ) * 255;
+    		data[ inx * 4 + 1 ] = ( randomVec.y * 0.5 + 0.5 ) * 255;
+    		data[ inx * 4 + 2 ] = 127;
+    		data[ inx * 4 + 3 ] = 255;
+
+    	}
+
+    	const noiseTexture = new DataTexture( data, noiseSize, noiseSize );
+    	noiseTexture.wrapS = RepeatWrapping;
+    	noiseTexture.wrapT = RepeatWrapping;
+    	noiseTexture.needsUpdate = true;
+
+    	return noiseTexture;
+
+    }
+
+    function generateMagicSquare( size ) {
+
+    	const noiseSize = Math.floor( size ) % 2 === 0 ? Math.floor( size ) + 1 : Math.floor( size );
+    	const noiseSquareSize = noiseSize * noiseSize;
+    	const magicSquare = Array( noiseSquareSize ).fill( 0 );
+    	let i = Math.floor( noiseSize / 2 );
+    	let j = noiseSize - 1;
+
+    	for ( let num = 1; num <= noiseSquareSize; ) {
+
+    		if ( i === - 1 && j === noiseSize ) {
+
+    			j = noiseSize - 2;
+    			i = 0;
+
+    		} else {
+
+    			if ( j === noiseSize ) {
+
+    				j = 0;
+
+    			}
+
+    			if ( i < 0 ) {
+
+    				i = noiseSize - 1;
+
+    			}
+
+    		}
+
+    		if ( magicSquare[ i * noiseSize + j ] !== 0 ) {
+
+    			j -= 2;
+    			i ++;
+    			continue;
+
+    		} else {
+
+    			magicSquare[ i * noiseSize + j ] = num ++;
+
+    		}
+
+    		j ++;
+    		i --;
+
+    	}
+
+    	return magicSquare;
+
+    }
+
+    const ao = ( depthNode, normalNode, camera ) => nodeObject( new GTAONode( nodeObject( depthNode ), nodeObject( normalNode ), camera ) );
+    made = { GTAONode: GTAONode, ao: ao };
+    return made;
+  };
+})(globalThis.PC = globalThis.PC || {});
+
+</script>
+<script>/* gpu/three/addon-bloom.js */
+(function (PC) { /* three.js, MIT License, (c) 2010-2025 three.js authors: this file is a derivative of three.js r180 */
+  'use strict';
+  var A = PC.gfxAddons = PC.gfxAddons || {}, made = null;
+  A.bloom = function () {
+    if (made) return made;
+    const { HalfFloatType, RenderTarget, Vector2, Vector3, TempNode, QuadMesh, NodeMaterial, RendererUtils, NodeUpdateType } = THREE;
+    const { nodeObject, Fn, float, uv, passTexture, uniform, Loop, texture, luminance, smoothstep, mix, vec4, uniformArray, add, int } = THREE.TSL;
+    const _quadMesh = /*@__PURE__*/ new QuadMesh();
+    const _size = /*@__PURE__*/ new Vector2();
+
+    const _BlurDirectionX = /*@__PURE__*/ new Vector2( 1.0, 0.0 );
+    const _BlurDirectionY = /*@__PURE__*/ new Vector2( 0.0, 1.0 );
+
+    let _rendererState;
+
+    class BloomNode extends TempNode {
+
+    	static get type() {
+
+    		return 'BloomNode';
+
+    	}
+
+    	constructor( inputNode, strength = 1, radius = 0, threshold = 0 ) {
+
+    		super( 'vec4' );
+
+    		this.inputNode = inputNode;
+
+    		this.strength = uniform( strength );
+
+    		this.radius = uniform( radius );
+
+    		this.threshold = uniform( threshold );
+
+    		this.smoothWidth = uniform( 0.01 );
+
+    		this._renderTargetsHorizontal = [];
+
+    		this._renderTargetsVertical = [];
+
+    		this._nMips = 5;
+
+    		this._renderTargetBright = new RenderTarget( 1, 1, { depthBuffer: false, type: HalfFloatType } );
+    		this._renderTargetBright.texture.name = 'UnrealBloomPass.bright';
+    		this._renderTargetBright.texture.generateMipmaps = false;
+
+
+    		for ( let i = 0; i < this._nMips; i ++ ) {
+
+    			const renderTargetHorizontal = new RenderTarget( 1, 1, { depthBuffer: false, type: HalfFloatType } );
+
+    			renderTargetHorizontal.texture.name = 'UnrealBloomPass.h' + i;
+    			renderTargetHorizontal.texture.generateMipmaps = false;
+
+    			this._renderTargetsHorizontal.push( renderTargetHorizontal );
+
+    			const renderTargetVertical = new RenderTarget( 1, 1, { depthBuffer: false, type: HalfFloatType } );
+
+    			renderTargetVertical.texture.name = 'UnrealBloomPass.v' + i;
+    			renderTargetVertical.texture.generateMipmaps = false;
+
+    			this._renderTargetsVertical.push( renderTargetVertical );
+
+    		}
+
+    		this._compositeMaterial = null;
+
+    		this._highPassFilterMaterial = null;
+
+    		this._separableBlurMaterials = [];
+
+    		this._textureNodeBright = texture( this._renderTargetBright.texture );
+
+    		this._textureNodeBlur0 = texture( this._renderTargetsVertical[ 0 ].texture );
+
+    		this._textureNodeBlur1 = texture( this._renderTargetsVertical[ 1 ].texture );
+
+    		this._textureNodeBlur2 = texture( this._renderTargetsVertical[ 2 ].texture );
+
+    		this._textureNodeBlur3 = texture( this._renderTargetsVertical[ 3 ].texture );
+
+    		this._textureNodeBlur4 = texture( this._renderTargetsVertical[ 4 ].texture );
+
+    		this._textureOutput = passTexture( this, this._renderTargetsHorizontal[ 0 ].texture );
+
+    		this.updateBeforeType = NodeUpdateType.FRAME;
+
+    	}
+
+    	getTextureNode() {
+
+    		return this._textureOutput;
+
+    	}
+
+    	setSize( width, height ) {
+
+    		let resx = Math.round( width / 2 );
+    		let resy = Math.round( height / 2 );
+
+    		this._renderTargetBright.setSize( resx, resy );
+
+    		for ( let i = 0; i < this._nMips; i ++ ) {
+
+    			this._renderTargetsHorizontal[ i ].setSize( resx, resy );
+    			this._renderTargetsVertical[ i ].setSize( resx, resy );
+
+    			this._separableBlurMaterials[ i ].invSize.value.set( 1 / resx, 1 / resy );
+
+    			resx = Math.round( resx / 2 );
+    			resy = Math.round( resy / 2 );
+
+    		}
+
+    	}
+
+    	updateBefore( frame ) {
+
+    		const { renderer } = frame;
+
+    		_rendererState = RendererUtils.resetRendererState( renderer, _rendererState );
+
+
+    		const size = renderer.getDrawingBufferSize( _size );
+    		this.setSize( size.width, size.height );
+
+
+    		renderer.setRenderTarget( this._renderTargetBright );
+    		_quadMesh.material = this._highPassFilterMaterial;
+    		_quadMesh.render( renderer );
+
+
+    		let inputRenderTarget = this._renderTargetBright;
+
+    		for ( let i = 0; i < this._nMips; i ++ ) {
+
+    			_quadMesh.material = this._separableBlurMaterials[ i ];
+
+    			this._separableBlurMaterials[ i ].colorTexture.value = inputRenderTarget.texture;
+    			this._separableBlurMaterials[ i ].direction.value = _BlurDirectionX;
+    			renderer.setRenderTarget( this._renderTargetsHorizontal[ i ] );
+    			_quadMesh.render( renderer );
+
+    			this._separableBlurMaterials[ i ].colorTexture.value = this._renderTargetsHorizontal[ i ].texture;
+    			this._separableBlurMaterials[ i ].direction.value = _BlurDirectionY;
+    			renderer.setRenderTarget( this._renderTargetsVertical[ i ] );
+    			_quadMesh.render( renderer );
+
+    			inputRenderTarget = this._renderTargetsVertical[ i ];
+
+    		}
+
+
+    		renderer.setRenderTarget( this._renderTargetsHorizontal[ 0 ] );
+    		_quadMesh.material = this._compositeMaterial;
+    		_quadMesh.render( renderer );
+
+
+    		RendererUtils.restoreRendererState( renderer, _rendererState );
+
+    	}
+
+    	setup( builder ) {
+
+
+    		const luminosityHighPass = Fn( () => {
+
+    			const texel = this.inputNode;
+    			const v = luminance( texel.rgb );
+
+    			const alpha = smoothstep( this.threshold, this.threshold.add( this.smoothWidth ), v );
+
+    			return mix( vec4( 0 ), texel, alpha );
+
+    		} );
+
+    		this._highPassFilterMaterial = this._highPassFilterMaterial || new NodeMaterial();
+    		this._highPassFilterMaterial.fragmentNode = luminosityHighPass().context( builder.getSharedContext() );
+    		this._highPassFilterMaterial.name = 'Bloom_highPass';
+    		this._highPassFilterMaterial.needsUpdate = true;
+
+
+    		const kernelSizeArray = [ 6, 10, 14, 18, 22 ];
+
+    		for ( let i = 0; i < this._nMips; i ++ ) {
+
+    			this._separableBlurMaterials.push( this._getSeparableBlurMaterial( builder, kernelSizeArray[ i ] ) );
+
+    		}
+
+
+    		const bloomFactors = uniformArray( [ 1.0, 0.8, 0.6, 0.4, 0.2 ] );
+    		const bloomTintColors = uniformArray( [ new Vector3( 1, 1, 1 ), new Vector3( 1, 1, 1 ), new Vector3( 1, 1, 1 ), new Vector3( 1, 1, 1 ), new Vector3( 1, 1, 1 ) ] );
+
+    		const lerpBloomFactor = Fn( ( [ factor, radius ] ) => {
+
+    			const mirrorFactor = float( 1.2 ).sub( factor );
+    			return mix( factor, mirrorFactor, radius );
+
+    		} ).setLayout( {
+    			name: 'lerpBloomFactor',
+    			type: 'float',
+    			inputs: [
+    				{ name: 'factor', type: 'float' },
+    				{ name: 'radius', type: 'float' },
+    			]
+    		} );
+
+
+    		const compositePass = Fn( () => {
+
+    			const color0 = lerpBloomFactor( bloomFactors.element( 0 ), this.radius ).mul( vec4( bloomTintColors.element( 0 ), 1.0 ) ).mul( this._textureNodeBlur0 );
+    			const color1 = lerpBloomFactor( bloomFactors.element( 1 ), this.radius ).mul( vec4( bloomTintColors.element( 1 ), 1.0 ) ).mul( this._textureNodeBlur1 );
+    			const color2 = lerpBloomFactor( bloomFactors.element( 2 ), this.radius ).mul( vec4( bloomTintColors.element( 2 ), 1.0 ) ).mul( this._textureNodeBlur2 );
+    			const color3 = lerpBloomFactor( bloomFactors.element( 3 ), this.radius ).mul( vec4( bloomTintColors.element( 3 ), 1.0 ) ).mul( this._textureNodeBlur3 );
+    			const color4 = lerpBloomFactor( bloomFactors.element( 4 ), this.radius ).mul( vec4( bloomTintColors.element( 4 ), 1.0 ) ).mul( this._textureNodeBlur4 );
+
+    			const sum = color0.add( color1 ).add( color2 ).add( color3 ).add( color4 );
+
+    			return sum.mul( this.strength );
+
+    		} );
+
+    		this._compositeMaterial = this._compositeMaterial || new NodeMaterial();
+    		this._compositeMaterial.fragmentNode = compositePass().context( builder.getSharedContext() );
+    		this._compositeMaterial.name = 'Bloom_comp';
+    		this._compositeMaterial.needsUpdate = true;
+
+
+    		return this._textureOutput;
+
+    	}
+
+    	dispose() {
+
+    		for ( let i = 0; i < this._renderTargetsHorizontal.length; i ++ ) {
+
+    			this._renderTargetsHorizontal[ i ].dispose();
+
+    		}
+
+    		for ( let i = 0; i < this._renderTargetsVertical.length; i ++ ) {
+
+    			this._renderTargetsVertical[ i ].dispose();
+
+    		}
+
+    		this._renderTargetBright.dispose();
+
+    	}
+
+    	_getSeparableBlurMaterial( builder, kernelRadius ) {
+
+    		const coefficients = [];
+    		const sigma = kernelRadius / 3;
+
+    		for ( let i = 0; i < kernelRadius; i ++ ) {
+
+    			coefficients.push( 0.39894 * Math.exp( - 0.5 * i * i / ( sigma * sigma ) ) / sigma );
+
+    		}
+
+
+    		const colorTexture = texture( null );
+    		const gaussianCoefficients = uniformArray( coefficients );
+    		const invSize = uniform( new Vector2() );
+    		const direction = uniform( new Vector2( 0.5, 0.5 ) );
+
+    		const uvNode = uv();
+    		const sampleTexel = ( uv ) => colorTexture.sample( uv );
+
+    		const separableBlurPass = Fn( () => {
+
+    			const diffuseSum = sampleTexel( uvNode ).rgb.mul( gaussianCoefficients.element( 0 ) ).toVar();
+
+    			Loop( { start: int( 1 ), end: int( kernelRadius ), type: 'int', condition: '<' }, ( { i } ) => {
+
+    				const x = float( i );
+    				const w = gaussianCoefficients.element( i );
+    				const uvOffset = direction.mul( invSize ).mul( x );
+    				const sample1 = sampleTexel( uvNode.add( uvOffset ) ).rgb;
+    				const sample2 = sampleTexel( uvNode.sub( uvOffset ) ).rgb;
+    				diffuseSum.addAssign( add( sample1, sample2 ).mul( w ) );
+
+    			} );
+
+    			return vec4( diffuseSum, 1.0 );
+
+    		} );
+
+    		const separableBlurMaterial = new NodeMaterial();
+    		separableBlurMaterial.fragmentNode = separableBlurPass().context( builder.getSharedContext() );
+    		separableBlurMaterial.name = 'Bloom_separable';
+    		separableBlurMaterial.needsUpdate = true;
+
+    		separableBlurMaterial.colorTexture = colorTexture;
+    		separableBlurMaterial.direction = direction;
+    		separableBlurMaterial.invSize = invSize;
+
+    		return separableBlurMaterial;
+
+    	}
+
+    }
+
+    const bloom = ( node, strength, radius, threshold ) => nodeObject( new BloomNode( nodeObject( node ), strength, radius, threshold ) );
+    made = { BloomNode: BloomNode, bloom: bloom };
+    return made;
   };
 })(globalThis.PC = globalThis.PC || {});
 
@@ -6133,7 +6847,7 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
     active: false, lost: false, dirty: false, frame: 0, building: 0, token: 0, onState: null,
     meshes: [], level: 'all', roof: !!(PC.C && PC.C.VIEW3D && PC.C.VIEW3D.roofOnOpen), renders: 0, builds: 0, restores: 0, looks: 0,
     tier: null, textures: [], shadowUpdates: 0, seq: 0, pending: 0, pendingDone: null, making: false, want: null,
-    chain: false, prCap: null, retiers: 0,
+    chain: false, prCap: null, retiers: 0, effects: null, onEffects: null, fxBuilds: 0,
     look: { hour: 12, season: 'summer' },
     anim: null, animT: null, highlight: null, selected: null, onSelect: null, hlMade: 0
   };
@@ -6148,7 +6862,7 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
       shadowMap: fine ? t.shadowMap : Math.min(t.shadowMap, v.shadowMap), aniso: t.aniso,
       shadowBias: t.shadowBias !== undefined ? t.shadowBias : v.shadowBias,
       shadowNormalBias: t.shadowNormalBias !== undefined ? t.shadowNormalBias : v.shadowNormalBias,
-      probe: t.probe || null, moving: t.moving || null, colorBuffer: t.colorBuffer || null,
+      probe: t.probe || null, moving: t.moving || null, colorBuffer: t.colorBuffer || null, effects: !!t.effects,
       maxDpr: Math.min(v.maxDpr, t.maxDpr, env.coarse ? v.maxDprCoarse : Infinity) };
   };
   function visible() { return typeof document === 'undefined' || document.visibilityState !== 'hidden'; }
@@ -6228,7 +6942,7 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
   function render(f) {
     place();
     PC.gfx.frame(S.renderer, f || null);   // /gpu: the node frame per app render (three's own loop is stopped), the G2 probe; r128: nothing
-    S.renderer.render(S.scene, S.camera);
+    PC.gfx.render(S.renderer, S.scene, S.camera);   // G3: /gpu draws the Effects chain when on; r128: renderer.render
     S.renders++;
   }
   function aspect() { return S.size[0] && S.size[1] ? PC.cam.visibleAspect(S.size[0], S.size[1], S.occl) : 1; }
@@ -6288,6 +7002,8 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
       if (draw) invalidate();
     },
     busy: function () { return !S.active || !!S.anim || !!S.building || !!S.pending || S.lost || !S.renderer; },
+    fx: function () { return fx(); },
+    effects: function (on) { setEffects(on, true); },
     retier: function (name) {
       if (!S.renderer || !S.tier || S.tier.name === name) return false;
       S.tier = three.pickTier({ coarse: coarse(), maxTex: PC.gfx.maxTex(S.renderer), force: name });
@@ -6295,18 +7011,29 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
       S.sun.shadow.mapSize.set(S.tier.shadowMap, S.tier.shadowMap);
       S.sun.shadow.bias = S.tier.shadowBias; S.sun.shadow.normalBias = S.tier.shadowNormalBias;
       S.prCap = null; S.pr = 0;                                   // the next frame sets the tier's pixel ratio
-      cancelFrame();                                              // no frame of the old build while the new one compiles
-      if (S.house) {
-        var sel = S.selected, cb = S.onSelect;
-        S.onSelect = null;                                          // the selection comes back below: no null to the ui
-        S.builtKey = null; build(S.house, null);
-        S.onSelect = cb;
-        if (sel !== null) select(sel);
-      }
-      invalidate();
+      quietRebuild();
       return true;
     }
   };
+  function quietRebuild() {
+    cancelFrame();
+    if (S.house) {
+      var sel = S.selected, cb = S.onSelect;
+      S.onSelect = null;                                          // the selection comes back below: no null to the ui
+      S.builtKey = null; build(S.house, null);
+      S.onSelect = cb;
+      if (sel !== null) select(sel);
+    }
+    invalidate();
+  }
+  function fx() { return !!(PC.gfx.effects && S.tier && (S.effects !== null ? S.effects : S.tier.effects)); }
+  function setEffects(on, quiet) {
+    var was = fx();
+    S.effects = !!on;
+    if (fx() === was) return;
+    if (S.renderer && S.house && S.mats && !S.building) { S.fxBuilds++; quietRebuild(); }
+    if (quiet && S.onEffects) S.onEffects(fx());
+  }
   function setup(canvas) {
     S.canvas = canvas;
     S.scene = new THREE.Scene();
@@ -6390,7 +7117,7 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
     S.mats.lamp = glow({ vertexColors: true }, IN.lamp.hex);
     S.mats.glazing = glow({ vertexColors: true }, IN.glazing.hex);
     if (!lite) S.mats.glow = new THREE.MeshBasicMaterial({ color: three.col('#000000'), map: S.mats.blob.map, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
-    PC.gfx.materials(S.mats, S.scene);   // G1: /gpu output nodes (tone mapping + fog as r128 does them); r128: nothing
+    PC.gfx.materials(S.mats, S.scene, { fx: fx(), renderer: S.renderer, camera: S.camera });
     S.meshes = three.buildShell(house, S.world, S.mats, { tier: S.tier }).concat(three.buildInterior(house, S.world, S.mats, { cells: three.atlasCells(S.tier.tex) }),
       three.buildRoof(house, S.world, S.mats), three.buildSite(house, S.world, S.mats, { tier: S.tier }));
     S.meshes = S.meshes.concat(three.buildGlow(house, S.world, S.mats, { tier: S.tier }));
@@ -6495,6 +7222,9 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
     invalidate: invalidate,
     setLevel: function (sel) { S.level = sel; applyVisibility(); invalidate(); },
     setRoof: function (on) { S.roof = !!on; applyVisibility(); invalidate(); },
+    setEffects: function (on) { setEffects(on, false); },
+    setOnEffects: function (fn) { S.onEffects = fn; },
+    effects: function () { return fx(); },
     setLook: function (l) {
       if (l && typeof l.hour === 'number' && isFinite(l.hour)) S.look.hour = Math.min(24, Math.max(0, l.hour));
       if (l && PC.data.sky.seasons[l.season]) S.look.season = l.season;
@@ -6532,7 +7262,7 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
         building: !!S.building, frame: !!S.frame, dirty: S.dirty, renders: S.renders, builds: S.builds, restores: S.restores,
         meshCount: S.meshes.length + (S.highlight ? 1 : 0), meshes: S.meshes.concat(S.highlight ? [S.highlight] : []),
         flight: S.anim && S.anim.kind === 'flight' ? { from: PC.cam.copy(S.anim.from), to: PC.cam.copy(S.anim.to), t: S.anim.t, ms: S.anim.ms } : null,
-        tier: S.tier ? Object.assign({}, S.tier) : null, textures: S.textures.slice(), shadowUpdates: S.shadowUpdates, retiers: S.retiers, prCap: S.prCap,
+        tier: S.tier ? Object.assign({}, S.tier) : null, textures: S.textures.slice(), shadowUpdates: S.shadowUpdates, retiers: S.retiers, prCap: S.prCap, effects: fx(), fxBuilds: S.fxBuilds,
         compiling: !!S.pending, gfx: PC.gfx.name,
         animating: !!S.anim, selected: S.selected, highlight: S.highlight, highlightsMade: S.hlMade, level: S.level, roof: S.roof, look: { hour: S.look.hour, season: S.look.season }, looks: S.looks, size: S.size.slice(), occl: { right: S.occl.right, bottom: S.occl.bottom }, viewOffset: S.view ? S.view.slice() : null, aspect: aspect(), renderNow: function () { if (S.house && !S.lost) render(); } };
     }
@@ -8869,7 +9599,10 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
       ui.show(load, net);
       ui.show(ui.$('v3-unavailable-text'), !net);
     }
+    var fxEl = effectsSwitch();
+    if (fxEl && s === 'ready') fxEl.checked = PC.view3d.effects();
   }
+  function effectsSwitch() { return ui.$$('[data-pc="v3-effects"]')[0] || null; }
   function fillLevels(h) {
     var key = h.levels.map(function (l) { return l.id; }).join(',');
     if (key === levelsKey) return;
@@ -9007,6 +9740,11 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
         PC.view3d.setLevel(level);
       });
       ui.on(ui.$('v3-roof'), 'change', function (e) { if (e.target.checked) { endTour(); clearRoom(); } PC.view3d.setRoof(e.target.checked); });
+      var fxEl = effectsSwitch();
+      if (fxEl) {
+        ui.on(fxEl, 'change', function (e) { PC.view3d.setEffects(e.target.checked); });
+        PC.view3d.setOnEffects(function (on) { fxEl.checked = on; });
+      }
       ui.on(ui.$('v3-reset'), 'click', function () { endTour(); clearRoom(); PC.view3d.resetView(); });
       ui.on(ui.$('v3-tour-start'), 'click', startTour);
       ui.on(ui.$('v3-tour-pause'), 'click', togglePause);

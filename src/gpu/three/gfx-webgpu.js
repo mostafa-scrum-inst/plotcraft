@@ -43,7 +43,9 @@
   var PRE = /^(glow-|textured-|furniture$)/, MAX_LOSSES = 3;
   var U = null, losses = 0, watched = null, picked = false;
   // the G2 probe state for the page session
-  var P = { last: null, recent: [], samples: [], done: false, low: false, down: null, rest: 0 };
+  var P = { last: null, recent: [], samples: [], done: false, low: false, down: null, rest: 0, fxTried: false };
+  // G3 Effects (one set per renderer and scene; see effects below)
+  var FX = null, _v2 = null;
 
   function median(a) { var b = a.slice().sort(function (x, y) { return x - y; }); return b.length ? (b[(b.length - 1) >> 1] + b[b.length >> 1]) / 2 : 0; }
   function pick(ad) {
@@ -53,9 +55,16 @@
     return fine && !fallback ? 'ultra' : 'full';
   }
   // the downgrade first (its rebuild resets the pixel ratio and draws once compiled); else one frame at the tier cap
+  // G3: with Effects on, a slow probe first turns Effects off (once, quietly) and probes again; the tier downgrade only
+  // follows a second slow result
   function rest(view) {
     P.rest = 0; P.recent = [];
-    if (P.down && !view.busy()) {
+    if (P.down === 'fx' && !view.busy()) {
+      P.down = null; P.low = false; P.fxTried = true; P.done = false; P.samples = []; gfx.stats.fxOff++;
+      view.effects(false);
+      return;
+    }
+    if (P.down && P.down !== 'fx' && !view.busy()) {
       var d = P.down;
       P.down = null; P.low = false; gfx.tier = d; gfx.stats.downgrades++;
       view.retier(d);
@@ -76,7 +85,7 @@
         P.samples.push(dt);
         if (P.samples.length >= pr.frames) {
           P.done = true; gfx.stats.probeMs = median(P.samples);
-          if (gfx.stats.probeMs > pr.slowMs) P.down = pr.down;
+          if (gfx.stats.probeMs > pr.slowMs) P.down = f.view.fx() && !P.fxTried ? 'fx' : pr.down;
         }
       }
     }
@@ -85,6 +94,58 @@
       var view = f.view;
       P.rest = setTimeout(function () { rest(view); }, m.restMs);
     }
+  }
+
+  // G3 Effects (G3 plan section 1): a depth pre-pass -> GTAO (half resolution, normals from depth) sampled by every lit
+  // material's aoNode (the hemisphere light, before the output node's ACES and fog); the scene pass with an MRT
+  // { output, emissive } -> bloom on the emissive attachment (lamp shades, glazing, glow pools only) added to the
+  // output; a PostProcessing quad to the canvas (sRGB) or, for the capture, linear into its render target.
+  function fxMake(r, scene, camera) {
+    if (FX && FX.r === r && FX.scene === scene && FX.camera === camera) return FX;
+    fxDispose();
+    var t = THREE.TSL, C = PC.C.VIEW3D.fx, A = PC.gfxAddons.gtao(), B = PC.gfxAddons.bloom();
+    var depthRT = new THREE.RenderTarget(1, 1);
+    depthRT.depthTexture = new THREE.DepthTexture(1, 1);
+    var aoNode = A.ao(t.texture(depthRT.depthTexture), null, camera);
+    aoNode.resolutionScale = C.aoScale;
+    aoNode.radius.value = C.aoRadius; aoNode.thickness.value = C.aoThickness; aoNode.samples.value = C.aoSamples;
+    var scenePass = t.pass(scene, camera, { samples: 4 });   // 4x MSAA like the canvas
+    scenePass.setMRT(t.mrt({ output: t.output, emissive: t.vec3(0) }));
+    scenePass.getTexture('emissive').type = THREE.UnsignedByteType;   // bloom input only: 8 bits are enough
+    var bl = B.bloom(scenePass.getTextureNode('emissive'), C.bloomStrength, C.bloomRadius, C.bloomThreshold);
+    var out = t.vec4(scenePass.getTextureNode('output').rgb.add(bl.rgb), 1);
+    var post = new THREE.PostProcessing(r, out), linear = new THREE.PostProcessing(r, out);
+    linear.outputColorTransform = false;
+    // GTAO runs on its own, before the scene pass: a quad that reads the AO into a 1x1 target triggers it (measured: as
+    // an updateBefore inside the scene pass's MRT render the lit pipelines lost their emissive output). The lit
+    // materials then sample its texture as a plain texture.
+    var aoPost = new THREE.PostProcessing(r, aoNode.getTextureNode());
+    aoPost.outputColorTransform = false;
+    FX = { r: r, scene: scene, camera: camera, depthRT: depthRT, aoNode: aoNode, scenePass: scenePass, bloom: bl, post: post, linear: linear,
+      aoPost: aoPost, aoRT: new THREE.RenderTarget(1, 1, { depthBuffer: false }), preMat: new THREE.MeshBasicNodeMaterial(),
+      ao: t.texture(aoNode.getTextureNode().value).sample(t.screenUV).r,
+      none: t.mrt({ emissive: t.vec3(0) }), own: t.mrt({ emissive: t.materialEmissive }), out: t.mrt({ emissive: t.output.rgb }) };
+    return FX;
+  }
+  function fxDispose() {
+    if (!FX) return;
+    [FX.depthRT, FX.aoNode, FX.scenePass, FX.bloom, FX.post, FX.linear, FX.aoPost, FX.aoRT, FX.preMat].forEach(function (x) { try { x.dispose(); } catch (e) { /* already gone */ } });
+    FX = null;
+  }
+  // One Effects frame into the current render target: the depth pre-pass (opaque objects only, one plain material),
+  // then the post chain (its scene pass renders the scene; the lit materials' aoNode runs GTAO first, once per frame).
+  function fxDraw(r, scene, camera, linear) {
+    var size = r.getDrawingBufferSize(_v2 || (_v2 = new THREE.Vector2()));
+    FX.depthRT.setSize(size.x, size.y);
+    var rt = r.getRenderTarget(), om = scene.overrideMaterial, tr = r.transparent;
+    scene.overrideMaterial = FX.preMat; r.transparent = false;
+    r.setRenderTarget(FX.depthRT);
+    r.render(scene, camera);
+    scene.overrideMaterial = om; r.transparent = tr;
+    r.setRenderTarget(FX.aoRT);
+    FX.aoPost.render();
+    r.setRenderTarget(rt);
+    (linear ? FX.linear : FX.post).render();
   }
 
   function uniforms() {
@@ -119,6 +180,9 @@
     name: 'webgpu',
     tier: 'full',                       // until the first make() picks it (G2: ultra or full; see the header)
     force: null,                        // tests: 'full' | 'ultra' set before stage 5 opens
+    effects: true,                      // G3: this adapter draws the Effects (r128's has no such member)
+    fxDebug: function () { return FX; },   // tests: the Effects objects (render targets, nodes) or null
+    fxOn: false,
     adapter: null,
     available: function () { return !!PC.boot3d && PC.boot3d.state !== 'failed' && PC.boot3d.state !== 'timeout'; },
     make: function (canvas, pr, done) {
@@ -177,10 +241,19 @@
     exposure: function (r, k) { uniforms().exposure.value = k; },
     lightK: Math.PI,
     shadowsDirty: function (r, sun) { if (sun) { sun.shadow.autoUpdate = false; sun.shadow.needsUpdate = true; } },
-    materials: function (mats, scene) {
-      var t = THREE.TSL, u = uniforms(), fogged = !!(scene && scene.fog);
+    // opt (G3): { fx, renderer, camera }: with fx the Effects nodes (aoNode on the lit materials, mrtNode: what feeds
+    // bloom); without, exactly G2 (and the Effects targets are freed)
+    materials: function (mats, scene, opt) {
+      var t = THREE.TSL, u = uniforms(), fogged = !!(scene && scene.fog), fx = !!(opt && opt.fx);
+      var F = fx ? fxMake(opt.renderer, scene, opt.camera) : null;
+      if (!fx) fxDispose();
+      gfx.fxOn = fx;
       Object.keys(mats).forEach(function (k) {
         var m = mats[k], tone = m.toneMapped !== false, fog = fogged && m.fog !== false;
+        if (F) {
+          if (m.isMeshLambertMaterial) m.aoNode = F.ao;
+          m.mrtNode = k === 'lamp' || k === 'glazing' ? F.own : k === 'glow' ? F.out : F.none;
+        }
         if (!tone && !fog) return;
         var rgb = t.output.rgb;
         if (tone) rgb = t.toneMapping(THREE.ACESFilmicToneMapping, u.exposure, rgb);
@@ -208,7 +281,12 @@
         if (at && at.position && !at.normal) g.setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(at.position.count * 3), 3));
       });
       ctx.place();
+      // G3: with the Effects on, compile for the scene pass's target and MRT (measured: a compile for the canvas
+      // leaves the materials' node state without the MRT outputs, and the scene pass then draws nothing)
+      var fxc = gfx.fxOn && FX && FX.r === R, prt = R.getRenderTarget(), pmrt = R.getMRT();
+      if (fxc) { R.setRenderTarget(FX.scenePass.renderTarget); R.setMRT(FX.scenePass.getMRT()); }
       try { p = R.compileAsync(ctx.scene, ctx.camera); } catch (e) { p = Promise.reject(e); }
+      if (fxc) { R.setRenderTarget(prt); R.setMRT(pmrt); }
       // compileAsync collects its render list synchronously, so the flags go back at once
       gs.forEach(function (e) { e[0].visible = e[1]; });
       fc.forEach(function (o) { o.frustumCulled = true; });
@@ -225,12 +303,12 @@
           ctx.place();
           if (sun) sun.shadow.needsUpdate = true;
           gfx.frame(R);
-          R.render(ctx.scene, ctx.camera);
+          gfx.render(R, ctx.scene, ctx.camera);
           shown.forEach(function (o) { o.visible = false; });
           gfx.stats.pipelinesWarm = R._pipelines ? R._pipelines.caches.size : -1;
           if (sun) sun.shadow.needsUpdate = true;
           gfx.frame(R);
-          R.render(ctx.scene, ctx.camera);
+          gfx.render(R, ctx.scene, ctx.camera);
           gfx.stats.pipelinesWarm2 = R._pipelines ? R._pipelines.caches.size : -1;
           gfx.stats.warmMs = (typeof performance !== 'undefined' ? performance.now() : 0) - t1;
         }
@@ -238,7 +316,9 @@
         setTimeout(function () { done(true); }, 0);
       });
     },
-    stats: { compileMs: 0, pipelinesCompiled: 0, pipelinesWarm: 0, pipelinesWarm2: 0, warmMs: 0, probeMs: 0, downgrades: 0, lowDpr: 0, rests: 0 },
+    stats: { compileMs: 0, pipelinesCompiled: 0, pipelinesWarm: 0, pipelinesWarm2: 0, warmMs: 0, probeMs: 0, downgrades: 0, lowDpr: 0, rests: 0, fxOff: 0 },
+    // G3: the app's one draw call (scene.js render(), the warm-up, the capture): the Effects chain when on, else as G2
+    render: function (r, scene, camera) { if (gfx.fxOn && FX && FX.r === r) fxDraw(r, scene, camera, false); else r.render(scene, camera); },
     // r180 refreshes per-frame uniforms (the light directions among them) once per node frame: the capture is a
     // frame of its own (frame(r)), so it never reuses the canvas frame's uniforms or shadow.
     capture: function (r, scene, camera, size, done) {
@@ -250,7 +330,7 @@
       if (sun) sun.shadow.needsUpdate = true;
       gfx.frame(r);
       r.setRenderTarget(rt);
-      r.render(scene, camera);
+      if (gfx.fxOn && FX && FX.r === r) fxDraw(r, scene, camera, true); else r.render(scene, camera);   // G3: with the Effects
       r.setRenderTarget(null);
       r.readRenderTargetPixelsAsync(rt, 0, 0, w, h).then(function (px) {
         // rows come padded to WebGPU's 256-byte copy alignment (all but the last row)

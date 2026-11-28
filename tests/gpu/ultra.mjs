@@ -17,7 +17,7 @@
 import { loadCore } from '../helpers/load.mjs';
 import { sampleApproved, maxHouse } from '../helpers/houses.mjs';
 import { suite } from '../helpers/browser.mjs';
-import { serve, xvfb, launchGpu, openPage, toStage5, ready3d } from '../helpers/gpu.mjs';
+import { serve, xvfb, launchGpu, openPage, toStage5, ready3d, fakeAdapter, slowFrames } from '../helpers/gpu.mjs';
 import { meshes, regions, closeUp, groundPoints } from '../helpers/gpu-image.mjs';
 
 const T = suite('gpu ultra'), t0 = Date.now();
@@ -31,35 +31,11 @@ const ULTRA_TOL = { sky: 3, needle: 3, ground: 8, wall: 8, side: 8 };
 // shade / lit ground on ultra vs /gpu full, per channel (measured <= 2; G2 outcome.md)
 const SHADE_TOL = 3;
 
-// init scripts (strings: run before the page's scripts)
-const fakeAdapter = ({ fallback = false, coarse = false } = {}) => ({ content: `(() => {
-  const orig = GPU.prototype.requestAdapter;
-  GPU.prototype.requestAdapter = function () {
-    return orig.apply(this, arguments).then((ad) => {
-      if (!ad) return ad;
-      const i = ad.info, c = {};
-      for (const k of ['vendor', 'architecture', 'device', 'description', 'subgroupMinSize', 'subgroupMaxSize']) c[k] = i[k];
-      c.isFallbackAdapter = ${fallback};
-      Object.defineProperty(ad, 'info', { value: c });
-      return ad;
-    });
-  };
-  if (${coarse}) {
-    const mm = window.matchMedia.bind(window);
-    window.matchMedia = (q) => /pointer\\s*:\\s*(fine|coarse)/.test(q) ? { matches: /coarse/.test(q), media: q, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} } : mm(q);
-  }
-})();` });
-// window.__slow ms of busy work at the start of the next window.__slowN animation frames; window.__raf counts requests
-const slowFrames = { content: `(() => {
-  const raf = window.requestAnimationFrame.bind(window);
-  window.__slow = 0; window.__slowN = 0; window.__raf = 0;
-  window.requestAnimationFrame = (f) => { window.__raf++; return raf((t) => {
-    if (window.__slow > 0 && window.__slowN > 0) { window.__slowN--; const e = performance.now() + window.__slow; while (performance.now() < e); }
-    f(t);
-  }); };
-})();` };
+// G3: this file checks ultra as G2 built it, so its pages run with the Effects off (tests/gpu/effects.mjs covers them)
+const noFx = (page) => page.evaluate(() => { PC.C.VIEW3D.tiers.ultra.effects = false; });
 const knobs = (page) => page.evaluate(({ bias, cbuf, acne }) => {
   const u = PC.C.VIEW3D.tiers.ultra;
+  u.effects = false;
   if (bias) { u.shadowBias = bias[0]; u.shadowNormalBias = bias[1]; }
   if (acne) { u.shadowBias = 0; u.shadowNormalBias = 0; }
   if (cbuf) u.colorBuffer = cbuf;
@@ -190,7 +166,7 @@ try {
     // pixel ratio only: slow moving frames -> 1.5 while flying, 2 at rest with one frame
     // (SwiftShader frames are slow by themselves at this size, so A runs with ultra's probe off: the pixel-ratio rule only)
     const A = await openPage(browser, srv.url, { page: 'gpu', ctx, init: [fakeAdapter(), slowFrames] });
-    await A.page.evaluate(() => { PC.C.VIEW3D.tiers.ultra.probe = null; });
+    await A.page.evaluate(() => { PC.C.VIEW3D.tiers.ultra.probe = null; PC.C.VIEW3D.tiers.ultra.effects = false; });
     await toStage5(A.page, SAMPLE);
     T.eq(await ready3d(A.page), 'ready', '(d) ready');
     let a0 = await sceneInfo(A.page);
@@ -217,6 +193,7 @@ try {
       const el = document.querySelector('[data-pc="v3-building"]');
       new MutationObserver(() => { if (!el.hidden && window.__armed) window.__cards++; }).observe(el, { attributes: true, attributeFilter: ['hidden'] });
     });
+    await noFx(B.page);
     await toStage5(B.page, SAMPLE);
     T.eq(await ready3d(B.page), 'ready', '(d) slow: ready');
     const room = await B.page.evaluate(() => { const lv = PC.view3d.house().levels[0]; PC.view3d.select(lv.rooms[0].id); window.__armed = true; return lv.rooms[0].id; });

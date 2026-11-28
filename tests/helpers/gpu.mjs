@@ -104,3 +104,33 @@ export const ready3d = (page, ms = 60000) => page.waitForFunction(() => {
   const i = PC.debug && PC.debug.scene && PC.debug.scene();
   return i && i.renders > 0 && !i.frame && !i.building && !i.compiling ? 'ready' : false;
 }, null, { timeout: ms, polling: 50 }).then((h) => h.jsonValue());
+
+// G2: init scripts for the ultra checks. fakeAdapter: the SwiftShader adapter reported as not a fallback (or a fallback),
+// optionally with a coarse pointer. slowFrames: window.__slow ms of busy work in the next window.__slowN animation
+// frames; window.__raf counts the requests.
+export const fakeAdapter = ({ fallback = false, coarse = false } = {}) => ({ content: `(() => {
+  const orig = GPU.prototype.requestAdapter;
+  GPU.prototype.requestAdapter = function () {
+    return orig.apply(this, arguments).then((ad) => {
+      if (!ad) return ad;
+      const i = ad.info, c = {};
+      for (const k of ['vendor', 'architecture', 'device', 'description', 'subgroupMinSize', 'subgroupMaxSize']) c[k] = i[k];
+      c.isFallbackAdapter = ${fallback};
+      Object.defineProperty(ad, 'info', { value: c });
+      return ad;
+    });
+  };
+  if (${coarse}) {
+    const mm = window.matchMedia.bind(window);
+    window.matchMedia = (q) => /pointer\\s*:\\s*(fine|coarse)/.test(q) ? { matches: /coarse/.test(q), media: q, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} } : mm(q);
+  }
+})();` });
+// window.__slow ms of busy work at the start of the next window.__slowN animation frames; window.__raf counts requests
+export const slowFrames = { content: `(() => {
+  const raf = window.requestAnimationFrame.bind(window);
+  window.__slow = 0; window.__slowN = 0; window.__raf = 0;
+  window.requestAnimationFrame = (f) => { window.__raf++; return raf((t) => {
+    if (window.__slow > 0 && window.__slowN > 0) { window.__slowN--; const e = performance.now() + window.__slow; while (performance.now() < e); }
+    f(t);
+  }); };
+})();` };

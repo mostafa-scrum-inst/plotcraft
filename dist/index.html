@@ -1864,9 +1864,10 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
         full: { tex: 512, fog: true, shadowMap: 2048, aniso: 4, maxDpr: 2, treeDetail: 1 },
         lite: { tex: 256, fog: false, shadowMap: 1024, aniso: 4, maxDpr: 1.5, treeDetail: 0 },
         ultra: { tex: 1024, fog: true, shadowMap: 4096, aniso: 16, maxDpr: 2, treeDetail: 2, shadowBias: -0.0005, shadowNormalBias: 0.01,
-          colorBuffer: 'half', probe: { frames: 30, slowMs: 24, down: 'full' }, moving: { frames: 10, slowMs: 20, dpr: 1.5, restMs: 300 } }
+          effects: true, colorBuffer: 'half', probe: { frames: 30, slowMs: 24, down: 'full' }, moving: { frames: 10, slowMs: 20, dpr: 1.5, restMs: 300 } }
       },
-      fogSpanK: 8, skyK: 0.9, blobY: 0.02 },
+      fogSpanK: 8, skyK: 0.9, blobY: 0.02,
+      fx: { aoScale: 0.5, aoRadius: 0.6, aoThickness: 1, aoSamples: 16, bloomStrength: 0.8, bloomRadius: 0.4, bloomThreshold: 0.02 } },
     FOOTPRINT_ROUND: 0.5, FOOTPRINT_MAX_RATIO: 2, FOOTPRINT_STRETCH_RATIO: 3, FOOTPRINT_STRETCH_EXTRA: 0.5, BACK_ANGLE: 40
   };
 })(globalThis.PC = globalThis.PC || {});
@@ -4747,7 +4748,8 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
     exposure: function (r, k) { r.toneMappingExposure = k; },
     lightK: 1,
     shadowsDirty: function (r) { r.shadowMap.needsUpdate = true; },
-    frame: function () {},              // r128 has no node frame (the /gpu adapter advances one per app render)
+    frame: function () {},
+    render: function (r, scene, camera) { r.render(scene, camera); },   // G3: the /gpu adapter may draw its Effects chain here              // r128 has no node frame (the /gpu adapter advances one per app render)
     materials: function () {},
     look: function () {},
     precompile: function (ctx, done) {
@@ -5965,7 +5967,7 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
     active: false, lost: false, dirty: false, frame: 0, building: 0, token: 0, onState: null,
     meshes: [], level: 'all', roof: !!(PC.C && PC.C.VIEW3D && PC.C.VIEW3D.roofOnOpen), renders: 0, builds: 0, restores: 0, looks: 0,
     tier: null, textures: [], shadowUpdates: 0, seq: 0, pending: 0, pendingDone: null, making: false, want: null,
-    chain: false, prCap: null, retiers: 0,
+    chain: false, prCap: null, retiers: 0, effects: null, onEffects: null, fxBuilds: 0,
     look: { hour: 12, season: 'summer' },
     anim: null, animT: null, highlight: null, selected: null, onSelect: null, hlMade: 0
   };
@@ -5980,7 +5982,7 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
       shadowMap: fine ? t.shadowMap : Math.min(t.shadowMap, v.shadowMap), aniso: t.aniso,
       shadowBias: t.shadowBias !== undefined ? t.shadowBias : v.shadowBias,
       shadowNormalBias: t.shadowNormalBias !== undefined ? t.shadowNormalBias : v.shadowNormalBias,
-      probe: t.probe || null, moving: t.moving || null, colorBuffer: t.colorBuffer || null,
+      probe: t.probe || null, moving: t.moving || null, colorBuffer: t.colorBuffer || null, effects: !!t.effects,
       maxDpr: Math.min(v.maxDpr, t.maxDpr, env.coarse ? v.maxDprCoarse : Infinity) };
   };
   function visible() { return typeof document === 'undefined' || document.visibilityState !== 'hidden'; }
@@ -6060,7 +6062,7 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
   function render(f) {
     place();
     PC.gfx.frame(S.renderer, f || null);   // /gpu: the node frame per app render (three's own loop is stopped), the G2 probe; r128: nothing
-    S.renderer.render(S.scene, S.camera);
+    PC.gfx.render(S.renderer, S.scene, S.camera);   // G3: /gpu draws the Effects chain when on; r128: renderer.render
     S.renders++;
   }
   function aspect() { return S.size[0] && S.size[1] ? PC.cam.visibleAspect(S.size[0], S.size[1], S.occl) : 1; }
@@ -6120,6 +6122,8 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
       if (draw) invalidate();
     },
     busy: function () { return !S.active || !!S.anim || !!S.building || !!S.pending || S.lost || !S.renderer; },
+    fx: function () { return fx(); },
+    effects: function (on) { setEffects(on, true); },
     retier: function (name) {
       if (!S.renderer || !S.tier || S.tier.name === name) return false;
       S.tier = three.pickTier({ coarse: coarse(), maxTex: PC.gfx.maxTex(S.renderer), force: name });
@@ -6127,18 +6131,29 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
       S.sun.shadow.mapSize.set(S.tier.shadowMap, S.tier.shadowMap);
       S.sun.shadow.bias = S.tier.shadowBias; S.sun.shadow.normalBias = S.tier.shadowNormalBias;
       S.prCap = null; S.pr = 0;                                   // the next frame sets the tier's pixel ratio
-      cancelFrame();                                              // no frame of the old build while the new one compiles
-      if (S.house) {
-        var sel = S.selected, cb = S.onSelect;
-        S.onSelect = null;                                          // the selection comes back below: no null to the ui
-        S.builtKey = null; build(S.house, null);
-        S.onSelect = cb;
-        if (sel !== null) select(sel);
-      }
-      invalidate();
+      quietRebuild();
       return true;
     }
   };
+  function quietRebuild() {
+    cancelFrame();
+    if (S.house) {
+      var sel = S.selected, cb = S.onSelect;
+      S.onSelect = null;                                          // the selection comes back below: no null to the ui
+      S.builtKey = null; build(S.house, null);
+      S.onSelect = cb;
+      if (sel !== null) select(sel);
+    }
+    invalidate();
+  }
+  function fx() { return !!(PC.gfx.effects && S.tier && (S.effects !== null ? S.effects : S.tier.effects)); }
+  function setEffects(on, quiet) {
+    var was = fx();
+    S.effects = !!on;
+    if (fx() === was) return;
+    if (S.renderer && S.house && S.mats && !S.building) { S.fxBuilds++; quietRebuild(); }
+    if (quiet && S.onEffects) S.onEffects(fx());
+  }
   function setup(canvas) {
     S.canvas = canvas;
     S.scene = new THREE.Scene();
@@ -6222,7 +6237,7 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
     S.mats.lamp = glow({ vertexColors: true }, IN.lamp.hex);
     S.mats.glazing = glow({ vertexColors: true }, IN.glazing.hex);
     if (!lite) S.mats.glow = new THREE.MeshBasicMaterial({ color: three.col('#000000'), map: S.mats.blob.map, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
-    PC.gfx.materials(S.mats, S.scene);   // G1: /gpu output nodes (tone mapping + fog as r128 does them); r128: nothing
+    PC.gfx.materials(S.mats, S.scene, { fx: fx(), renderer: S.renderer, camera: S.camera });
     S.meshes = three.buildShell(house, S.world, S.mats, { tier: S.tier }).concat(three.buildInterior(house, S.world, S.mats, { cells: three.atlasCells(S.tier.tex) }),
       three.buildRoof(house, S.world, S.mats), three.buildSite(house, S.world, S.mats, { tier: S.tier }));
     S.meshes = S.meshes.concat(three.buildGlow(house, S.world, S.mats, { tier: S.tier }));
@@ -6327,6 +6342,9 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
     invalidate: invalidate,
     setLevel: function (sel) { S.level = sel; applyVisibility(); invalidate(); },
     setRoof: function (on) { S.roof = !!on; applyVisibility(); invalidate(); },
+    setEffects: function (on) { setEffects(on, false); },
+    setOnEffects: function (fn) { S.onEffects = fn; },
+    effects: function () { return fx(); },
     setLook: function (l) {
       if (l && typeof l.hour === 'number' && isFinite(l.hour)) S.look.hour = Math.min(24, Math.max(0, l.hour));
       if (l && PC.data.sky.seasons[l.season]) S.look.season = l.season;
@@ -6364,7 +6382,7 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
         building: !!S.building, frame: !!S.frame, dirty: S.dirty, renders: S.renders, builds: S.builds, restores: S.restores,
         meshCount: S.meshes.length + (S.highlight ? 1 : 0), meshes: S.meshes.concat(S.highlight ? [S.highlight] : []),
         flight: S.anim && S.anim.kind === 'flight' ? { from: PC.cam.copy(S.anim.from), to: PC.cam.copy(S.anim.to), t: S.anim.t, ms: S.anim.ms } : null,
-        tier: S.tier ? Object.assign({}, S.tier) : null, textures: S.textures.slice(), shadowUpdates: S.shadowUpdates, retiers: S.retiers, prCap: S.prCap,
+        tier: S.tier ? Object.assign({}, S.tier) : null, textures: S.textures.slice(), shadowUpdates: S.shadowUpdates, retiers: S.retiers, prCap: S.prCap, effects: fx(), fxBuilds: S.fxBuilds,
         compiling: !!S.pending, gfx: PC.gfx.name,
         animating: !!S.anim, selected: S.selected, highlight: S.highlight, highlightsMade: S.hlMade, level: S.level, roof: S.roof, look: { hour: S.look.hour, season: S.look.season }, looks: S.looks, size: S.size.slice(), occl: { right: S.occl.right, bottom: S.occl.bottom }, viewOffset: S.view ? S.view.slice() : null, aspect: aspect(), renderNow: function () { if (S.house && !S.lost) render(); } };
     }
@@ -8701,7 +8719,10 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
       ui.show(load, net);
       ui.show(ui.$('v3-unavailable-text'), !net);
     }
+    var fxEl = effectsSwitch();
+    if (fxEl && s === 'ready') fxEl.checked = PC.view3d.effects();
   }
+  function effectsSwitch() { return ui.$$('[data-pc="v3-effects"]')[0] || null; }
   function fillLevels(h) {
     var key = h.levels.map(function (l) { return l.id; }).join(',');
     if (key === levelsKey) return;
@@ -8839,6 +8860,11 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
         PC.view3d.setLevel(level);
       });
       ui.on(ui.$('v3-roof'), 'change', function (e) { if (e.target.checked) { endTour(); clearRoom(); } PC.view3d.setRoof(e.target.checked); });
+      var fxEl = effectsSwitch();
+      if (fxEl) {
+        ui.on(fxEl, 'change', function (e) { PC.view3d.setEffects(e.target.checked); });
+        PC.view3d.setOnEffects(function (on) { fxEl.checked = on; });
+      }
       ui.on(ui.$('v3-reset'), 'click', function () { endTour(); clearRoom(); PC.view3d.resetView(); });
       ui.on(ui.$('v3-tour-start'), 'click', startTour);
       ui.on(ui.$('v3-tour-pause'), 'click', togglePause);

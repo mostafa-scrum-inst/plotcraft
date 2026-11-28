@@ -43,7 +43,11 @@
       ui.show(load, net);
       ui.show(ui.$('v3-unavailable-text'), !net);
     }
+    // /gpu only (G3): the Effects switch shows the view's state once it is ready (the tier's default until changed)
+    var fxEl = effectsSwitch();
+    if (fxEl && s === 'ready') fxEl.checked = PC.view3d.effects();
   }
+  function effectsSwitch() { return ui.$$('[data-pc="v3-effects"]')[0] || null; }
   // "All" stays in the markup; one option per plan level of this house is added from tpl-v3-level.
   function fillLevels(h) {
     var key = h.levels.map(function (l) { return l.id; }).join(',');
@@ -190,6 +194,12 @@
         PC.view3d.setLevel(level);
       });
       ui.on(ui.$('v3-roof'), 'change', function (e) { if (e.target.checked) { endTour(); clearRoom(); } PC.view3d.setRoof(e.target.checked); });
+      // G3 (/gpu only markup): Effects on / off for the page session; the frame probe may turn them off (onEffects)
+      var fxEl = effectsSwitch();
+      if (fxEl) {
+        ui.on(fxEl, 'change', function (e) { PC.view3d.setEffects(e.target.checked); });
+        PC.view3d.setOnEffects(function (on) { fxEl.checked = on; });
+      }
       ui.on(ui.$('v3-reset'), 'click', function () { endTour(); clearRoom(); PC.view3d.resetView(); });
       ui.on(ui.$('v3-tour-start'), 'click', startTour);
       ui.on(ui.$('v3-tour-pause'), 'click', togglePause);

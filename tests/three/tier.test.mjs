@@ -26,7 +26,7 @@ function gpuAdapter() {
   const timers = [];
   const ctx = vm.createContext({ setTimeout: (f, ms) => { timers.push({ f, ms }); return timers.length; }, clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].f = null; } });
   vm.runInContext(readFileSync(join(SRC, 'gpu/three/gfx-webgpu.js'), 'utf8'), ctx, { filename: 'gfx-webgpu.js' });
-  const log = [], view = { busy: () => false, dpr: (k, draw) => log.push(['dpr', k, draw]), retier: (n) => log.push(['retier', n]) };
+  const log = [], view = { busy: () => false, fx: () => false, effects: (on) => log.push(['effects', on]), dpr: (k, draw) => log.push(['dpr', k, draw]), retier: (n) => log.push(['retier', n]) };
   const r = { _nodes: { nodeFrame: { frameId: 0, update() { this.frameId++; } } }, info: { autoReset: true, frame: 0, reset() {} } };
   const tier = { moving: { frames: 10, slowMs: 20, dpr: 1.5, restMs: 300 }, probe: { frames: 30, slowMs: 24, down: 'full' } };
   let ts = 1000;
@@ -104,4 +104,25 @@ test('frame() (G2 round 2): a frame requested just before a rebuild draws nothin
   held();
   E.raf.flush();
   assert.equal(PC.view3d.info().renders, i0.renders + 1, 'after the compile: one frame');
+});
+
+test('probe (G3): with Effects on, a slow result first turns Effects off, probes again, then downgrades', () => {
+  const A = gpuAdapter();
+  let on = true;
+  A.view.fx = () => on;
+  A.view.effects = (v) => { on = v; A.log.push(['effects', v]); };
+  A.frames(1, 5000, false); A.frames(30, 50);
+  assert.ok(A.rest());
+  assert.deepEqual(A.log.filter((x) => x[0] !== 'dpr'), [['effects', false]], 'first: Effects off, no downgrade');
+  assert.equal(A.g.stats.fxOff, 1);
+  A.frames(1, 5000, false); A.frames(30, 50);
+  assert.ok(A.rest());
+  assert.deepEqual(A.log.filter((x) => x[0] !== 'dpr'), [['effects', false], ['retier', 'full']], 'then, still slow: the tier downgrade');
+  // fast after Effects off: no downgrade
+  const B = gpuAdapter();
+  let on2 = true;
+  B.view.fx = () => on2; B.view.effects = (v) => { on2 = v; B.log.push(['effects', v]); };
+  B.frames(1, 5000, false); B.frames(30, 50); B.rest();
+  B.frames(1, 5000, false); B.frames(30, 10); B.rest();
+  assert.deepEqual(B.log.filter((x) => x[0] !== 'dpr'), [['effects', false]], 'fast without Effects: ultra kept');
 });

@@ -24,7 +24,11 @@ test('scripts per target: manifest.js stays the standard list; the adapters swap
   assert.ok(s.includes('js/three/gfx-r128.js') && !s.includes('gpu/three/gfx-webgpu.js'));
   assert.ok(g.includes('gpu/three/gfx-webgpu.js') && !g.includes('js/three/gfx-r128.js'));
   assert.equal(g.indexOf('gpu/three/gfx-webgpu.js'), s.indexOf('js/three/gfx-r128.js'), 'same slot');
-  assert.deepEqual(g.filter((f) => f !== 'gpu/three/gfx-webgpu.js'), s.filter((f) => f !== 'js/three/gfx-r128.js'), 'everything else shared, same order');
+  // G3: the vendored add-ons (gpu-only, src/gpu/three/addon-*.js) follow the adapter; everything else is shared
+  const addons = g.filter((f) => /^gpu\/three\/addon-/.test(f));
+  assert.deepEqual(addons, ['gpu/three/addon-gtao.js', 'gpu/three/addon-bloom.js'], 'the add-ons, gpu only');
+  assert.deepEqual(addons.map((f) => g.indexOf(f)), [1, 2].map((k) => g.indexOf('gpu/three/gfx-webgpu.js') + k), 'right after the adapter');
+  assert.deepEqual(g.filter((f) => f !== 'gpu/three/gfx-webgpu.js' && !addons.includes(f)), s.filter((f) => f !== 'js/three/gfx-r128.js'), 'everything else shared, same order');
 });
 
 test('built pages: one inline script per file, the right adapter and the right three.js reference on each', () => {
