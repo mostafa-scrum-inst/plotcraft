@@ -1886,7 +1886,7 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
           effects: true, colorBuffer: 'half', probe: { frames: 30, slowMs: 24, down: 'full' }, moving: { frames: 10, slowMs: 20, dpr: 1.5, restMs: 300 } }
       },
       fogSpanK: 8, skyK: 0.9, blobY: 0.02,
-      fx: { aoScale: 0.5, aoRadius: 0.6, aoThickness: 1, aoSamples: 16, bloomStrength: 0.8, bloomRadius: 0.4, bloomThreshold: 0.02 } },
+      fx: { aoScale: 0.5, aoRadius: 0.6, aoThickness: 1, aoSamples: 16, bloomStrength: 0.6, msaaMaxPx: 2100000, bloomRadius: 0.4, bloomThreshold: 0.02 } },
     FOOTPRINT_ROUND: 0.5, FOOTPRINT_MAX_RATIO: 2, FOOTPRINT_STRETCH_RATIO: 3, FOOTPRINT_STRETCH_EXTRA: 0.5, BACK_ANGLE: 40
   };
 })(globalThis.PC = globalThis.PC || {});
@@ -4787,8 +4787,13 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
     }
   }
 
-  function fxMake(r, scene, camera) {
-    if (FX && FX.r === r && FX.scene === scene && FX.camera === camera) return FX;
+  function fxSamples(maxDpr) {
+    var s = window.screen || {}, d = Math.min(window.devicePixelRatio || 1, maxDpr || 1);
+    return (s.width || 0) * (s.height || 0) * d * d <= PC.C.VIEW3D.fx.msaaMaxPx ? 4 : 0;
+  }
+  function fxMake(r, scene, camera, maxDpr) {
+    var samples = fxSamples(maxDpr);
+    if (FX && FX.r === r && FX.scene === scene && FX.camera === camera && FX.samples === samples) return FX;
     fxDispose();
     var t = THREE.TSL, C = PC.C.VIEW3D.fx, A = PC.gfxAddons.gtao(), B = PC.gfxAddons.bloom();
     var depthRT = new THREE.RenderTarget(1, 1);
@@ -4796,7 +4801,7 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
     var aoNode = A.ao(t.texture(depthRT.depthTexture), null, camera);
     aoNode.resolutionScale = C.aoScale;
     aoNode.radius.value = C.aoRadius; aoNode.thickness.value = C.aoThickness; aoNode.samples.value = C.aoSamples;
-    var scenePass = t.pass(scene, camera, { samples: 4 });   // 4x MSAA like the canvas
+    var scenePass = t.pass(scene, camera, { samples: samples });   // 4x MSAA like the canvas, unless the screen is large
     scenePass.setMRT(t.mrt({ output: t.output, emissive: t.vec3(0) }));
     scenePass.getTexture('emissive').type = THREE.UnsignedByteType;   // bloom input only: 8 bits are enough
     var bl = B.bloom(scenePass.getTextureNode('emissive'), C.bloomStrength, C.bloomRadius, C.bloomThreshold);
@@ -4805,7 +4810,7 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
     linear.outputColorTransform = false;
     var aoPost = new THREE.PostProcessing(r, aoNode.getTextureNode());
     aoPost.outputColorTransform = false;
-    FX = { r: r, scene: scene, camera: camera, depthRT: depthRT, aoNode: aoNode, scenePass: scenePass, bloom: bl, post: post, linear: linear,
+    FX = { r: r, scene: scene, camera: camera, samples: samples, depthRT: depthRT, aoNode: aoNode, scenePass: scenePass, bloom: bl, post: post, linear: linear,
       aoPost: aoPost, aoRT: new THREE.RenderTarget(1, 1, { depthBuffer: false }), preMat: new THREE.MeshBasicNodeMaterial(),
       ao: t.texture(aoNode.getTextureNode().value).sample(t.screenUV).r,
       none: t.mrt({ emissive: t.vec3(0) }), own: t.mrt({ emissive: t.materialEmissive }), out: t.mrt({ emissive: t.output.rgb }) };
@@ -4916,7 +4921,7 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
     shadowsDirty: function (r, sun) { if (sun) { sun.shadow.autoUpdate = false; sun.shadow.needsUpdate = true; } },
     materials: function (mats, scene, opt) {
       var t = THREE.TSL, u = uniforms(), fogged = !!(scene && scene.fog), fx = !!(opt && opt.fx);
-      var F = fx ? fxMake(opt.renderer, scene, opt.camera) : null;
+      var F = fx ? fxMake(opt.renderer, scene, opt.camera, opt.maxDpr) : null;
       if (!fx) fxDispose();
       gfx.fxOn = fx;
       Object.keys(mats).forEach(function (k) {
@@ -7117,7 +7122,7 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
     S.mats.lamp = glow({ vertexColors: true }, IN.lamp.hex);
     S.mats.glazing = glow({ vertexColors: true }, IN.glazing.hex);
     if (!lite) S.mats.glow = new THREE.MeshBasicMaterial({ color: three.col('#000000'), map: S.mats.blob.map, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
-    PC.gfx.materials(S.mats, S.scene, { fx: fx(), renderer: S.renderer, camera: S.camera });
+    PC.gfx.materials(S.mats, S.scene, { fx: fx(), renderer: S.renderer, camera: S.camera, maxDpr: S.tier && S.tier.maxDpr });
     S.meshes = three.buildShell(house, S.world, S.mats, { tier: S.tier }).concat(three.buildInterior(house, S.world, S.mats, { cells: three.atlasCells(S.tier.tex) }),
       three.buildRoof(house, S.world, S.mats), three.buildSite(house, S.world, S.mats, { tier: S.tier }));
     S.meshes = S.meshes.concat(three.buildGlow(house, S.world, S.mats, { tier: S.tier }));

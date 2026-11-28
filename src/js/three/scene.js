@@ -358,7 +358,7 @@
     // N4 glow pools (full tier only; CTO 1.2d, 1.6): additive, no depth write, the blob map (RGB white, alpha falloff)
     if (!lite) S.mats.glow = new THREE.MeshBasicMaterial({ color: three.col('#000000'), map: S.mats.blob.map, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
     // G1: /gpu output nodes (tone mapping + fog as r128 does them); G3: the Effects nodes when on; r128: nothing
-    PC.gfx.materials(S.mats, S.scene, { fx: fx(), renderer: S.renderer, camera: S.camera });
+    PC.gfx.materials(S.mats, S.scene, { fx: fx(), renderer: S.renderer, camera: S.camera, maxDpr: S.tier && S.tier.maxDpr });
     S.meshes = three.buildShell(house, S.world, S.mats, { tier: S.tier }).concat(three.buildInterior(house, S.world, S.mats, { cells: three.atlasCells(S.tier.tex) }),
       three.buildRoof(house, S.world, S.mats), three.buildSite(house, S.world, S.mats, { tier: S.tier }));
     S.meshes = S.meshes.concat(three.buildGlow(house, S.world, S.mats, { tier: S.tier }));

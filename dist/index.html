@@ -1867,7 +1867,7 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
           effects: true, colorBuffer: 'half', probe: { frames: 30, slowMs: 24, down: 'full' }, moving: { frames: 10, slowMs: 20, dpr: 1.5, restMs: 300 } }
       },
       fogSpanK: 8, skyK: 0.9, blobY: 0.02,
-      fx: { aoScale: 0.5, aoRadius: 0.6, aoThickness: 1, aoSamples: 16, bloomStrength: 0.8, bloomRadius: 0.4, bloomThreshold: 0.02 } },
+      fx: { aoScale: 0.5, aoRadius: 0.6, aoThickness: 1, aoSamples: 16, bloomStrength: 0.6, msaaMaxPx: 2100000, bloomRadius: 0.4, bloomThreshold: 0.02 } },
     FOOTPRINT_ROUND: 0.5, FOOTPRINT_MAX_RATIO: 2, FOOTPRINT_STRETCH_RATIO: 3, FOOTPRINT_STRETCH_EXTRA: 0.5, BACK_ANGLE: 40
   };
 })(globalThis.PC = globalThis.PC || {});
@@ -4748,8 +4748,8 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
     exposure: function (r, k) { r.toneMappingExposure = k; },
     lightK: 1,
     shadowsDirty: function (r) { r.shadowMap.needsUpdate = true; },
-    frame: function () {},
-    render: function (r, scene, camera) { r.render(scene, camera); },   // G3: the /gpu adapter may draw its Effects chain here              // r128 has no node frame (the /gpu adapter advances one per app render)
+    frame: function () {},              // r128 has no node frame (the /gpu adapter advances one per app render)
+    render: function (r, scene, camera) { r.render(scene, camera); },   // G3: the /gpu adapter may draw its Effects chain here
     materials: function () {},
     look: function () {},
     precompile: function (ctx, done) {
@@ -6237,7 +6237,7 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
     S.mats.lamp = glow({ vertexColors: true }, IN.lamp.hex);
     S.mats.glazing = glow({ vertexColors: true }, IN.glazing.hex);
     if (!lite) S.mats.glow = new THREE.MeshBasicMaterial({ color: three.col('#000000'), map: S.mats.blob.map, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
-    PC.gfx.materials(S.mats, S.scene, { fx: fx(), renderer: S.renderer, camera: S.camera });
+    PC.gfx.materials(S.mats, S.scene, { fx: fx(), renderer: S.renderer, camera: S.camera, maxDpr: S.tier && S.tier.maxDpr });
     S.meshes = three.buildShell(house, S.world, S.mats, { tier: S.tier }).concat(three.buildInterior(house, S.world, S.mats, { cells: three.atlasCells(S.tier.tex) }),
       three.buildRoof(house, S.world, S.mats), three.buildSite(house, S.world, S.mats, { tier: S.tier }));
     S.meshes = S.meshes.concat(three.buildGlow(house, S.world, S.mats, { tier: S.tier }));

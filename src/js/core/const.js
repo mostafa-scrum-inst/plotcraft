@@ -114,7 +114,8 @@
       fogSpanK: 8, skyK: 0.9, blobY: 0.02,
       // G3 Effects (/gpu, CD-13; on by default where the tier says effects: true): GTAO at aoScale of the drawing
       // buffer, radius / thickness in metres; bloom on the emissive of lamp shades, glazing and glow pools
-      fx: { aoScale: 0.5, aoRadius: 0.6, aoThickness: 1, aoSamples: 16, bloomStrength: 0.8, bloomRadius: 0.4, bloomThreshold: 0.02 } },
+      // msaaMaxPx (round 2): the scene pass's 4x MSAA only up to this many device pixels (screen x pixel ratio^2)
+      fx: { aoScale: 0.5, aoRadius: 0.6, aoThickness: 1, aoSamples: 16, bloomStrength: 0.6, msaaMaxPx: 2100000, bloomRadius: 0.4, bloomThreshold: 0.02 } },
     FOOTPRINT_ROUND: 0.5, FOOTPRINT_MAX_RATIO: 2, FOOTPRINT_STRETCH_RATIO: 3, FOOTPRINT_STRETCH_EXTRA: 0.5, BACK_ANGLE: 40
   };
 })(globalThis.PC = globalThis.PC || {});

@@ -19,7 +19,7 @@ import { regions, closeUp } from '../helpers/gpu-image.mjs';
 const T = suite('gpu effects'), t0 = Date.now();
 const PC = loadCore();
 const SAMPLE = sampleApproved(PC);
-const AO_MIN = 2.5, BLOOM_MIN = 6;   // measured in G3 (outcome.md: 4.2 and 12.6), then a margin
+const AO_MIN = 2.5, BLOOM_MIN = 6;   // measured in G3 (outcome.md: 4.1, and 12.6 at bloom strength 0.8, 9.7 at 0.6), then a margin
 
 const shown = (page, sel) => page.evaluate((sel) => { const e = document.querySelector(sel); return !!e && !e.closest('[hidden]') && e.getBoundingClientRect().width > 0; }, sel);
 const info = (page) => page.evaluate(() => { const i = PC.debug.scene(); return { tier: i.tier.name, effects: i.effects, builds: i.builds, fxBuilds: i.fxBuilds, retiers: i.retiers, renders: i.renders, stats: Object.assign({}, PC.gfx.stats), sw: (document.querySelector('[data-pc="v3-effects"]') || {}).checked }; });
@@ -103,6 +103,7 @@ try {
     T.eq(await ready3d(U.page), 'ready', '(s) ultra: ready');
     let u = await info(U.page);
     T.eq([u.tier, u.effects, u.sw], ['ultra', true, true], '(s) ultra: the Effects on by default, the switch on');
+    T.eq(await U.page.evaluate(() => [screen.width * screen.height * devicePixelRatio ** 2 <= PC.C.VIEW3D.fx.msaaMaxPx, PC.gfx.fxDebug().samples]), [true, 4], '(m) this screen at dpr 1: the scene pass keeps 4x MSAA');
     const uOn = await gpuMs(U.page);
     // toggles: off, on, off (clicks on the switch)
     await watchStale(U.page);
@@ -156,6 +157,23 @@ try {
     const idle = await U.page.evaluate(() => new Promise((r) => setTimeout(() => { const a = window.__raf; setTimeout(() => r(window.__raf - a), 1500); }, 300)));
     T.eq(idle, 0, '(i) idle with the Effects on: 0 animation frames');
     T.none(U.problems(), '(a)(b)(s) ultra: no errors');
+    await ctx.close();
+  }
+
+  // ---- (m) a large screen (1440x900 at pixel ratio 2 = 5.2 Mpx > fx.msaaMaxPx): the scene pass without MSAA, still drawn
+  {
+    const ctx = await browser.newContext({ viewport: { width: 320, height: 240 }, deviceScaleFactor: 2, screen: { width: 1440, height: 900 } });
+    const M = await openPage(browser, srv.url, { page: 'gpu', ctx, init: [fakeAdapter(), slowFrames] });
+    await toStage5(M.page, SAMPLE);
+    T.eq(await ready3d(M.page), 'ready', '(m) large screen: ready');
+    const m = await M.page.evaluate(() => [screen.width, screen.height, devicePixelRatio, PC.view3d.effects(), PC.gfx.fxDebug().samples]);
+    T.eq(m, [1440, 900, 2, true, 0], '(m) large screen at dpr 2: the Effects on, the scene pass with samples 0');
+    const c = await capture(M.page);
+    let lit = 0, sd = 0, mu = 0; const n = c.w * c.h;
+    for (let k = 0; k < n; k++) mu += lum(c, k * 4) / n;
+    for (let k = 0; k < n; k++) { const v = lum(c, k * 4); if (v > 20) lit++; sd += (v - mu) * (v - mu) / n; }
+    T.ok(lit > n * 0.5 && Math.sqrt(sd) > 10, `(m) large screen: a drawn view (${(100 * lit / n).toFixed(0)}% lit, sd ${Math.sqrt(sd).toFixed(1)})`);
+    T.none(M.problems(), '(m) no errors');
     await ctx.close();
   }
 

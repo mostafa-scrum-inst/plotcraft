@@ -47,8 +47,8 @@
     exposure: function (r, k) { r.toneMappingExposure = k; },
     lightK: 1,
     shadowsDirty: function (r) { r.shadowMap.needsUpdate = true; },
-    frame: function () {},
-    render: function (r, scene, camera) { r.render(scene, camera); },   // G3: the /gpu adapter may draw its Effects chain here              // r128 has no node frame (the /gpu adapter advances one per app render)
+    frame: function () {},              // r128 has no node frame (the /gpu adapter advances one per app render)
+    render: function (r, scene, camera) { r.render(scene, camera); },   // G3: the /gpu adapter may draw its Effects chain here
     materials: function () {},
     look: function () {},
     // ctx = { renderer, scene, camera, world, mats }

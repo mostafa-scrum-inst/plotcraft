@@ -100,8 +100,15 @@
   // material's aoNode (the hemisphere light, before the output node's ACES and fog); the scene pass with an MRT
   // { output, emissive } -> bloom on the emissive attachment (lamp shades, glazing, glow pools only) added to the
   // output; a PostProcessing quad to the canvas (sRGB) or, for the capture, linear into its render target.
-  function fxMake(r, scene, camera) {
-    if (FX && FX.r === r && FX.scene === scene && FX.camera === camera) return FX;
+  // G3 round 2 (TL ruling a): the scene pass has 4x MSAA only while the session's largest drawing buffer (the screen at
+  // the tier's pixel-ratio cap) is at most fx.msaaMaxPx; above that samples 0 (memory: outcome.md). Decided once here.
+  function fxSamples(maxDpr) {
+    var s = window.screen || {}, d = Math.min(window.devicePixelRatio || 1, maxDpr || 1);
+    return (s.width || 0) * (s.height || 0) * d * d <= PC.C.VIEW3D.fx.msaaMaxPx ? 4 : 0;
+  }
+  function fxMake(r, scene, camera, maxDpr) {
+    var samples = fxSamples(maxDpr);
+    if (FX && FX.r === r && FX.scene === scene && FX.camera === camera && FX.samples === samples) return FX;
     fxDispose();
     var t = THREE.TSL, C = PC.C.VIEW3D.fx, A = PC.gfxAddons.gtao(), B = PC.gfxAddons.bloom();
     var depthRT = new THREE.RenderTarget(1, 1);
@@ -109,7 +116,7 @@
     var aoNode = A.ao(t.texture(depthRT.depthTexture), null, camera);
     aoNode.resolutionScale = C.aoScale;
     aoNode.radius.value = C.aoRadius; aoNode.thickness.value = C.aoThickness; aoNode.samples.value = C.aoSamples;
-    var scenePass = t.pass(scene, camera, { samples: 4 });   // 4x MSAA like the canvas
+    var scenePass = t.pass(scene, camera, { samples: samples });   // 4x MSAA like the canvas, unless the screen is large
     scenePass.setMRT(t.mrt({ output: t.output, emissive: t.vec3(0) }));
     scenePass.getTexture('emissive').type = THREE.UnsignedByteType;   // bloom input only: 8 bits are enough
     var bl = B.bloom(scenePass.getTextureNode('emissive'), C.bloomStrength, C.bloomRadius, C.bloomThreshold);
@@ -121,7 +128,7 @@
     // materials then sample its texture as a plain texture.
     var aoPost = new THREE.PostProcessing(r, aoNode.getTextureNode());
     aoPost.outputColorTransform = false;
-    FX = { r: r, scene: scene, camera: camera, depthRT: depthRT, aoNode: aoNode, scenePass: scenePass, bloom: bl, post: post, linear: linear,
+    FX = { r: r, scene: scene, camera: camera, samples: samples, depthRT: depthRT, aoNode: aoNode, scenePass: scenePass, bloom: bl, post: post, linear: linear,
       aoPost: aoPost, aoRT: new THREE.RenderTarget(1, 1, { depthBuffer: false }), preMat: new THREE.MeshBasicNodeMaterial(),
       ao: t.texture(aoNode.getTextureNode().value).sample(t.screenUV).r,
       none: t.mrt({ emissive: t.vec3(0) }), own: t.mrt({ emissive: t.materialEmissive }), out: t.mrt({ emissive: t.output.rgb }) };
@@ -241,11 +248,11 @@
     exposure: function (r, k) { uniforms().exposure.value = k; },
     lightK: Math.PI,
     shadowsDirty: function (r, sun) { if (sun) { sun.shadow.autoUpdate = false; sun.shadow.needsUpdate = true; } },
-    // opt (G3): { fx, renderer, camera }: with fx the Effects nodes (aoNode on the lit materials, mrtNode: what feeds
+    // opt (G3): { fx, renderer, camera, maxDpr }: with fx the Effects nodes (aoNode on the lit materials, mrtNode: what feeds
     // bloom); without, exactly G2 (and the Effects targets are freed)
     materials: function (mats, scene, opt) {
       var t = THREE.TSL, u = uniforms(), fogged = !!(scene && scene.fog), fx = !!(opt && opt.fx);
-      var F = fx ? fxMake(opt.renderer, scene, opt.camera) : null;
+      var F = fx ? fxMake(opt.renderer, scene, opt.camera, opt.maxDpr) : null;
       if (!fx) fxDispose();
       gfx.fxOn = fx;
       Object.keys(mats).forEach(function (k) {

@@ -14,7 +14,7 @@ The plan is plan.md. What was built, what was measured, and where the build depa
   2. GTAO at 0.5 resolution with normals rebuilt from depth;
   3. the scene pass with 4x MSAA and an MRT `{output, emissive}`. The `mrtNode` feeds bloom from lamp shades and
      glazing (their emissive) and from the glow pools (their output), and 0 everywhere else;
-  4. bloom (strength 0.8, radius 0.4, threshold 0.02);
+  4. bloom (strength 0.8, radius 0.4, threshold 0.02; 0.6 from round 2);
   5. a PostProcessing quad, sRGB to the canvas or linear into the capture target.
 
   Parameters are in `PC.C.VIEW3D.fx`.
@@ -43,22 +43,27 @@ run; on real GPUs the passes are cheap.
 | full | 368x382 | 57–80 ms | 122–153 ms | x1.5–2.7 |
 | ultra | 368x382 | 83–99 ms | 140–150 ms | x1.4–1.8 |
 
-**Memory of the extra targets at 2880x1800** (5.18 Mpx, computed from their formats):
+**Memory of the extra targets** (computed from their formats; updated in round 2, TL ruling a). The scene pass has
+4x MSAA only while screen x min(dpr, tier maxDpr)^2 <= `fx.msaaMaxPx` (2.1 Mpx), else `samples: 0`:
 
-| target | bytes per px | total |
-|--------|--------------|-------|
-| scene pass, 4x MSAA: colour RGBA16F + emissive RGBA8 (4 samples) | 48 | |
-| scene pass, resolve | 12 | |
-| scene pass, MSAA depth (float) | 16 | |
-| **scene pass subtotal** | **76** | **≈ 394 MB** |
-| depth pre-pass: RGBA8 colour + float depth | 8 | ≈ 41 MB |
-| GTAO target: RGBA8 at half resolution | 1 | ≈ 5 MB |
-| bloom: bright target + 5 mips x (H + V), RGBA16F, from half resolution down | ≈ 7.3 | ≈ 38 MB |
-| **total** | **≈ 92** | **≈ 480 MB** |
+| target | B/px, 4x MSAA | B/px, samples 0 |
+|--------|---------------|-----------------|
+| scene pass colour RGBA16F + emissive RGBA8: samples | 48 | – |
+| scene pass colour + emissive: resolve / single sample | 12 | 12 |
+| scene pass depth (float) | 16 (MSAA) | 4 |
+| depth pre-pass: RGBA8 colour + float depth | 8 | 8 |
+| GTAO target: RGBA8 at half resolution | 1 | 1 |
+| bloom: bright target + 5 mips x (H + V), RGBA16F, from half resolution down | ≈ 7.3 | ≈ 7.3 |
+| **total** | **≈ 92** | **≈ 32** |
 
-The scene pass is the cost. It duplicates what the canvas's own MSAA half-float buffer already holds. If that is too
-much for ultra on large screens, the cheapest cut is `samples: 0` on the scene pass, with FXAA or none, which takes
-about 300 MB off. I left it at 4x for parity with the canvas edges. This is a TL call.
+| drawing buffer | MSAA | extra memory |
+|----------------|------|--------------|
+| 2880x1800 (5.18 Mpx), e.g. 1440x900 at dpr 2 | samples 0 | ≈ 168 MB (was ≈ 480 MB with 4x in round 1) |
+| 1920x1080 (2.07 Mpx), the largest with 4x | 4x | ≈ 191 MB |
+
+The TL notes that while Effects stay on, the renderer's own half-float MSAA canvas target is never created (the post
+quad renders with NoToneMapping in the working colour space). So the scene pass does not duplicate it, except after
+an off-to-on toggle.
 
 **Effect sizes** (effects.mjs, ultra, same pose):
 - AO, noon, at the walls' foot (wall/ground corner, 0.1–0.25 m up): darker by 4.1 (on ~107);
@@ -98,3 +103,23 @@ Thresholds: AO ≥ 2.5, lawn ≤ 1, sky/needle ≤ 3, bloom ≥ 6 at night and �
    trailing comment on the IIFE line, which the build's whole-line comment strip keeps. The dist licence-banner check
    is unchanged.
 8. The depth pre-pass material has no `colorWrite: false`, which made an invalid pipeline in r180 WebGPU.
+
+## Round 2 (TL impl review, changes requested)
+1. **MSAA by screen size (required).**
+   - `PC.C.VIEW3D.fx.msaaMaxPx = 2100000`.
+   - `fxMake` gives the scene pass 4x MSAA only while
+     `screen.width * screen.height * min(devicePixelRatio, tier maxDpr)^2 <= msaaMaxPx`, and `samples: 0` otherwise.
+   - This is decided once per fxMake (scene.js passes the tier's maxDpr) and exposed as `PC.gfx.fxDebug().samples`.
+   - The memory table above is updated: a 2880x1800 buffer now costs ≈ 168 MB extra, and the worst case with 4x is
+     ≈ 191 MB.
+   - effects.mjs (m): a faked 1440x900 screen at dpr 2 gives samples 0 and a drawn view (over half the pixels lit, luminance
+     sd > 10). The default test page (dpr 1) keeps 4x.
+2. **Bloom strength 0.6** (orchestrator decision on the Designer call).
+   - Ring around the lit windows at night: +9.7, was +12.6 at 0.8; the bar of 6 still clears.
+   - Noon: −2.3, unchanged. The night sky's +2.0 spill rounds the same.
+3. **N4:** the r128 `frame` comment is back on its own line in gfx-r128.js; `render` has its own comment.
+
+Tests:
+- `--unit --three`: green in 29.8 s.
+- QA_GPU: green in 158.1 s. effects 37/37, flows 67/67, parity 47/47, ultra 68/68.
+- Full default suite: green, 357.9 s (const.js and scene.js are shared, so it was run).
