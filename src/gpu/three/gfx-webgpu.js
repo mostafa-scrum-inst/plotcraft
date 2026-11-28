@@ -30,9 +30,10 @@
    - G2 tier gate (G-plan 6), once per page session at the first make(): gfx.force (tests) or ultra when the pointer
      is fine and the adapter is not a fallback adapter (adapter.info.isFallbackAdapter), else full. scene.js reads it
      as PC.gfx.tier (pickTier's force).
-   - G2 frame probe (tier.probe / tier.moving, ultra only), fed by frame(r, f) from scene.js's frame(): a frame
-     "moves" when an animation requested it or it comes within moving.gapMs of the previous one; only moving frames
-     are timed (rAF timestamp deltas: an idle view draws nothing and is never timed). The first probe.frames moving
+   - G2 frame probe (tier.probe / tier.moving, ultra only), fed by frame(r, f) from scene.js's frame(): only
+     chained frames are timed (requested by the previous frame: flights, the tour and its lead-in), as rAF timestamp
+     deltas. A frame drawn for input is not: its delta includes the wait for the next input (G2 round 2, TL required
+     change 1), so orbiting by hand never lowers the pixel ratio or downgrades. The first probe.frames moving
      frames: median over probe.slowMs -> the downgrade to probe.down, once per page session, at rest and never during
      an animation or a build (view.retier: a quiet rebuild). While moving: the median of the last moving.frames over
      moving.slowMs -> pixel ratio moving.dpr until rest (moving.restMs without a frame, a timer: no rAF), then one
@@ -66,7 +67,7 @@
     var t = f.tier, m = t.moving, pr = t.probe, last = P.last;
     P.last = f.ts;
     if (last === null) return;
-    var dt = f.ts - last, moving = f.chained || dt < m.gapMs;
+    var dt = f.ts - last, moving = !!f.chained;            // an unchained delta includes the wait for input
     if (moving) {
       P.recent.push(dt);
       if (P.recent.length > m.frames) P.recent.shift();

@@ -1864,7 +1864,7 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
         full: { tex: 512, fog: true, shadowMap: 2048, aniso: 4, maxDpr: 2, treeDetail: 1 },
         lite: { tex: 256, fog: false, shadowMap: 1024, aniso: 4, maxDpr: 1.5, treeDetail: 0 },
         ultra: { tex: 1024, fog: true, shadowMap: 4096, aniso: 16, maxDpr: 2, treeDetail: 2, shadowBias: -0.0005, shadowNormalBias: 0.01,
-          colorBuffer: 'half', probe: { frames: 30, slowMs: 24, down: 'full' }, moving: { frames: 10, slowMs: 20, dpr: 1.5, gapMs: 250, restMs: 300 } }
+          colorBuffer: 'half', probe: { frames: 30, slowMs: 24, down: 'full' }, moving: { frames: 10, slowMs: 20, dpr: 1.5, restMs: 300 } }
       },
       fogSpanK: 8, skyK: 0.9, blobY: 0.02 },
     FOOTPRINT_ROUND: 0.5, FOOTPRINT_MAX_RATIO: 2, FOOTPRINT_STRETCH_RATIO: 3, FOOTPRINT_STRETCH_EXTRA: 0.5, BACK_ANGLE: 40
@@ -5998,7 +5998,7 @@ button.pc-chip { min-height: var(--tap); min-width: var(--tap); padding: 0 var(-
     S.frame = 0;
     var chained = S.chain;                 // G2: requested by the previous frame (an animation), for the /gpu frame probe
     S.chain = false;
-    if (!S.active || S.lost || !visible()) return;
+    if (!S.active || S.lost || S.pending || !visible()) return;
     if (S.anim && !S.anim.paused) {
       var now = typeof ts === 'number' ? ts : 0, dt = S.animT === null ? 0 : Math.min(PC.C.CAM.dtMax, Math.max(0, now - S.animT));
       S.animT = now;

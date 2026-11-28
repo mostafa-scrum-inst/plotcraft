@@ -98,3 +98,25 @@ Plan: docs/03-tasks/G2/plan.md. G-plan section 6, plus TL G1 notes N5 and the bi
 - The gate reads `adapter.info.isFallbackAdapter`, which Chrome sets for SwiftShader. Other browsers may not set it,
   in which case they get ultra and the probe decides.
 - `tests/gpu/ultra.mjs` knobs for measurement only: `GPU_BIAS`, `GPU_CBUF`, `GPU_ACNE`.
+
+## Round 2 (TL impl review: CHANGES REQUESTED)
+
+- **Required change 1 (the probe was timing input cadence):** the probe now times only chained frames, meaning frames
+  that the previous frame requested: flights, the tour and its lead-in. This applies to both the pixel-ratio rule and
+  the downgrade. `moving.gapMs` is removed.
+  - The delta of an unchained frame includes the wait for the next input, so it says nothing about render cost.
+  - **Change to G-plan 6 ("1.5 while orbiting or touring"):** orbiting by hand never lowers the pixel ratio and never
+    triggers the downgrade. Only animations do.
+  - New unit case in tests/three/tier.test.mjs: 40 unchained frames at 33-120 ms gaps cause no pixel-ratio drop, no
+    timed sample, no rest timer and no downgrade. The slow chained cases are unchanged and still pass.
+- **Required change 2:** scene.js `frame()` now also returns early while `S.pending`, so nothing draws during
+  `compileAsync`. `S.dirty` is kept, and the precompile's reapply invalidates afterwards. `retier` still calls
+  `cancelFrame()`. On r128, `S.pending` is always 0 when a frame runs.
+  - New check in tests/three/tier.test.mjs: a frame is requested, then a rebuild starts through the restore path,
+    which does not cancel frames, with an asynchronous precompile.
+  - The requested frame draws nothing while compiling, and exactly one frame follows the compile.
+  - With the guard removed, this check fails.
+- **Runs**:
+  - `node build.mjs && node tests/run-all.mjs --unit --three`: green, 31.1 s.
+  - QA_GPU: flows 67/67, parity 47/47, ultra 68/68, 112.6 s.
+  - Full default run: green, 356.6 s.

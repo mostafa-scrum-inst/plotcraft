@@ -101,15 +101,15 @@
       // G2 ultra (/gpu only, G-plan 6; picked by the /gpu adapter: fine pointer and not a fallback adapter): shadow
       // 4096 with its own bias (half the texel, half the normal bias), textures 1024, anisotropy 16, tree detail 2,
       // colorBuffer the renderer's colour buffer ('half' | 'byte', measured in G2). probe: the median of the first
-      // `frames` moving frames over slowMs -> `down` once per page session (rebuild at rest, no message). moving: while
-      // frames move (gaps under gapMs, or an animation), a median of the last `frames` over slowMs lowers the pixel
+      // `frames` chained (animation) frames over slowMs -> `down` once per page session (rebuild at rest, no message). moving: while
+      // an animation draws (chained frames only; G2 round 2), a median of the last `frames` over slowMs lowers the pixel
       // ratio to dpr until restMs without a frame (rest), then one frame at the tier cap.
       maxDprCoarse: 2, roofOnOpen: true, tier: { coarse: 'full', fine: 'full' },
       tiers: {
         full: { tex: 512, fog: true, shadowMap: 2048, aniso: 4, maxDpr: 2, treeDetail: 1 },
         lite: { tex: 256, fog: false, shadowMap: 1024, aniso: 4, maxDpr: 1.5, treeDetail: 0 },
         ultra: { tex: 1024, fog: true, shadowMap: 4096, aniso: 16, maxDpr: 2, treeDetail: 2, shadowBias: -0.0005, shadowNormalBias: 0.01,
-          colorBuffer: 'half', probe: { frames: 30, slowMs: 24, down: 'full' }, moving: { frames: 10, slowMs: 20, dpr: 1.5, gapMs: 250, restMs: 300 } }
+          colorBuffer: 'half', probe: { frames: 30, slowMs: 24, down: 'full' }, moving: { frames: 10, slowMs: 20, dpr: 1.5, restMs: 300 } }
       },
       fogSpanK: 8, skyK: 0.9, blobY: 0.02 },
     FOOTPRINT_ROUND: 0.5, FOOTPRINT_MAX_RATIO: 2, FOOTPRINT_STRETCH_RATIO: 3, FOOTPRINT_STRETCH_EXTRA: 0.5, BACK_ANGLE: 40

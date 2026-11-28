@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { load3d } from '../helpers/load3d.mjs';
 import { SRC } from '../helpers/load.mjs';
+import { sampleApproved } from '../helpers/houses.mjs';
 
 test('pickTier: the per-tier fields give the F6-T1a choices on full and lite, and the ultra record', () => {
   const PC = load3d().PC, pick = PC.three.pickTier;
@@ -27,7 +28,7 @@ function gpuAdapter() {
   vm.runInContext(readFileSync(join(SRC, 'gpu/three/gfx-webgpu.js'), 'utf8'), ctx, { filename: 'gfx-webgpu.js' });
   const log = [], view = { busy: () => false, dpr: (k, draw) => log.push(['dpr', k, draw]), retier: (n) => log.push(['retier', n]) };
   const r = { _nodes: { nodeFrame: { frameId: 0, update() { this.frameId++; } } }, info: { autoReset: true, frame: 0, reset() {} } };
-  const tier = { moving: { frames: 10, slowMs: 20, dpr: 1.5, gapMs: 250, restMs: 300 }, probe: { frames: 30, slowMs: 24, down: 'full' } };
+  const tier = { moving: { frames: 10, slowMs: 20, dpr: 1.5, restMs: 300 }, probe: { frames: 30, slowMs: 24, down: 'full' } };
   let ts = 1000;
   const frames = (n, dt, chained = true) => { for (let k = 0; k < n; k++) { ts += dt; ctx.PC.gfx.frame(r, { ts, chained, tier, view }); } };
   const rest = () => { const t = timers.filter((x) => x.f).pop(), f = t && t.f; timers.forEach((x) => { x.f = null; }); if (f) f(); return !!f; };
@@ -71,4 +72,36 @@ test('probe: slow throughout -> one downgrade at rest, not while busy, never twi
   assert.equal(A.rest(), false, 'no rest timer on full');
   assert.equal(A.log.length, 3, 'slow frames on full: nothing more');
   assert.equal(A.g.stats.downgrades, 1);
+});
+
+test('probe (G2 round 2): unchained frames (hand orbiting: input gaps of 33-120 ms) are never timed', () => {
+  const A = gpuAdapter();
+  const gaps = [33, 50, 120, 40, 90, 60, 33, 110];
+  for (let k = 0; k < 40; k++) A.frames(1, gaps[k % gaps.length], false);
+  assert.deepEqual(A.log, [], 'no pixel-ratio drop, no downgrade');
+  assert.equal(A.g.stats.probeMs, 0, 'nothing timed');
+  assert.equal(A.rest(), false, 'no rest timer');
+  assert.equal(A.g.stats.downgrades, 0);
+});
+
+test('frame() (G2 round 2): a frame requested just before a rebuild draws nothing while it compiles', () => {
+  const E = load3d(), PC = E.PC;
+  let h = null, held = null;
+  const watch = PC.gfx.watch;
+  PC.gfx.watch = function (c, hh) { h = hh; return watch.apply(this, arguments); };
+  const house = PC.house.build(sampleApproved(PC));
+  PC.view3d.open(house, E.canvas, () => {});
+  E.raf.flush(); E.timer.flush(); E.raf.flush();
+  assert.equal(PC.view3d.info().compiling, false);
+  // from here the precompile is asynchronous, as on /gpu
+  PC.gfx.precompile = function (ctx, done) { held = () => done(true); };
+  PC.view3d.invalidate();                                   // the frame is requested ...
+  h.restored(null);                                          // ... then a rebuild starts (a restore: no cancelFrame)
+  const i0 = PC.view3d.info();
+  assert.equal(i0.compiling, true);
+  E.raf.flush();
+  assert.equal(PC.view3d.info().renders, i0.renders, 'the requested frame drew nothing while compiling');
+  held();
+  E.raf.flush();
+  assert.equal(PC.view3d.info().renders, i0.renders + 1, 'after the compile: one frame');
 });

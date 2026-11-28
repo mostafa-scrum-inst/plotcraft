@@ -80,7 +80,9 @@
     S.frame = 0;
     var chained = S.chain;                 // G2: requested by the previous frame (an animation), for the /gpu frame probe
     S.chain = false;
-    if (!S.active || S.lost || !visible()) return;
+    // G2 round 2: never while a build compiles (/gpu compileAsync; r180 fails a draw with pipelines still pending);
+    // S.dirty stays, and the precompile's reapply invalidates. On r128 S.pending is 0 whenever a frame runs.
+    if (!S.active || S.lost || S.pending || !visible()) return;
     if (S.anim && !S.anim.paused) {
       var now = typeof ts === 'number' ? ts : 0, dt = S.animT === null ? 0 : Math.min(PC.C.CAM.dtMax, Math.max(0, now - S.animT));
       S.animT = now;
