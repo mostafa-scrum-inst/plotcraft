@@ -34,3 +34,24 @@ Client (Mostafa, 2026-11-29): "for webGPU I want to use much better models and l
 - H1 lighting + materials (with current geometry) -> publish.
 - H2 detailed models -> publish.
 - H3 photo assets (if allowed) -> publish. Then PM/CTO feature review and an updated testing guide.
+
+---
+
+## Revision after the Fable 5.2 review (2026-11-29, CHANGES REQUESTED, all 7 adopted). These rules override sections 2-6 above.
+
+1. **Shadows:** no CSM (it refits per camera frame and clones the shadow, breaking on-demand shadows). One camera-independent 4096 map fitted to the plot (optionally a second house-fitted map), driven by the existing dirty signature; PCF soft vs VSM by measurement. Separate low-detail shadow-caster proxies in H2.
+2. **Anti-aliasing:** FXAA or SMAA (single-frame, deterministic) in H1. TRAA only later as a measured ultra-only follow-up with a bounded settle burst design.
+3. **One tone path for Effects on AND off:** /gpu always renders through a minimal pipeline: scene pass (linear HDR) -> optional GTAO/bloom -> fog in linear before tone mapping -> ACES -> sRGB -> FXAA/SMAA. The highlight and north needle draw in a second overlay pass with exact colours. Capture and precompile use the same path. SkyMesh owns the sky; look.js tables feed SkyMesh parameters, fog colour and exposure through an adapter look hook. G1 per-material output nodes are retired on /gpu.
+4. **Night lights:** point lights only, tight per-room `distance`, a FIXED light count (intensity 0 when off, so hours never recompile), spike first: plain forward 16-24 lights vs TiledLighting (maxLights ~64); leaks through walls accepted only if invisible in exterior mode, else mitigate (emissive above a count). Goes in H1b, not H1a.
+5. **AO** applies to every lit material (Standard too) and is re-tuned, since it now also scales IBL.
+6. **Seam:** adapter hooks, no-ops on r128: `PC.gfx.mats()` (material set), `PC.gfx.rig()` (lights / sky / environment), a builder table (`PC.gfx.builders`), and a look hook. Full named-group contract written in docs/03-tasks/H1a/plan.md: `level-*` with `userData.index`, `roof`, `groundCap`, `canopies`, `sky`, `sun`, `furniture`, `textured-*`, `glow-*`, material keys `lamp`, `glazing`, `glow`, `mats.ui`; a contract test runs against both builder sets.
+7. **Budgets before code:** per-tier GPU memory cap from target formats (ultra <= 250 MB extra at 2880x1800, samples rule kept), PMREM pre-warmed under the Building card, regenerated once per look change and debounced to rest during an hour drag, sun disc excluded from the environment bake, a defined night environment (moon/dark-blue fill). Geometry starting caps: ultra <= 1.5 M triangles / 300 draws, full <= 500 k / 200.
+
+**Phasing (replaces section 6):**
+- **H1a** (biggest visual jump, low risk): unified tone path, SkyMesh, PMREM IBL, MeshStandard materials reusing existing textures, static 4096 soft shadows, physical exposure per hour, AO fix, FXAA/SMAA, interior envMapIntensity lower than exterior. Publish.
+- **H1b:** procedural PBR maps (normal / roughness / AO, derivative normals or tangents) for ~12 surface classes, night point lights (after the spike). Publish.
+- **H2** in visibility order: window and door openings with frames and glass; roof edges (eaves, fascia, gutters, tile courses as normal/parallax map, not instances); trees; furniture; grass blades last. Publish.
+- **H3** photo assets only if allowed; lazy per class; never blocks H1/H2.
+- SSR dropped (IBL covers the orbit views).
+
+**Testing additions:** /gpu golden self-regression of region statistics per look and tier; Effects on vs off within a tolerance; deterministic capture; no new pipelines after warm-up across hour / season / level / Roof / Effects; zero shadow renders on camera-only frames; exactly one PMREM regeneration per look change; constant light count across hours; the named-group contract test; bounded frames then 0 rAF; memory from target formats under the cap; no NaN in the HDR target; device-loss rebuild restores environment and effects; `PC.house` equality across pages.
